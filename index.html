@@ -500,11 +500,11 @@
       <div><b>WASD / Arrows</b> Move &amp; Drive</div>
       <div><b>Mouse / Drag</b> Aim &amp; Look</div>
       <div><b>Click / Enter</b> Fire / Punch</div>
-      <div><b>Space</b> Drop / Jump</div>
+      <div><b>Space</b> Jump</div>
       <div><b>E / F</b> Enter &amp; Exit Vehicle</div>
       <div><b>C / Q</b> Switch Seat / Weapon</div>
       <div><b>1-4</b> Select Weapon Slot</div>
-      <div><b>Shift</b> Sprint &nbsp; <b>R</b> Reload</div>
+      <div><b>R</b> Reload</div>
     </div>
     <div class="btn-row">
       <button type="button" class="primary-btn" id="btn-start">DROP IN (ANY KEY / TAP)</button>
@@ -547,7 +547,7 @@
 
 <!-- ==================== DETERMINISTIC SIMULATION BLOCK ==================== -->
 <script type="module" id="intercade-sim">
-export const VERSION = "1.0.0";
+export const VERSION = "2.0.0";
 export const TICK_RATE = 60;
 
 // Documented integer input bitmask (bits 0..13) + quantized look:
@@ -561,7 +561,7 @@ export const INPUT_BITS = {
   DOWN: 8,
   FIRE: 16,
   JUMP: 32,
-  SPRINT: 64,
+  // bit 64 unused since v2 (was SPRINT; on-foot speed is now always the fast speed)
   INTERACT: 128,
   SEAT: 256,
   SLOT1: 512,
@@ -592,12 +592,33 @@ export const CONFIG = {
   CREEK_WATER_LEVEL: -4.2,
   TREE_COUNT: 130,
 
+  // Water depth split (v1.1). Depth = CREEK_WATER_LEVEL - terrain height.
+  //   depth <= 0                    -> dry land
+  //   0 < depth <= DEEP_WATER_DEPTH -> SHALLOW (fords): humvee / motorcycle / ATV drive through, slowed
+  //   depth >  DEEP_WATER_DEPTH     -> DEEP: only the hover bike can cross; other vehicles are blocked
+  DEEP_WATER_DEPTH: 0.9,
+  FORD_SPACING: 105,        // meters between ford centers along the ravine
+  FORD_HALF_WIDTH: 15,      // half-width of each shallow ford stretch along the ravine
+  FORD_BED_DEPTH: 0.45,     // water depth at the middle of a ford
+  SHALLOW_FOOT_FACTOR: 0.62, // on-foot speed in shallow water (wading)
+  DEEP_SWIM_FACTOR: 0.42,    // on-foot speed in deep water (swimming; slower than wading)
+  SWIM_SUBMERGE: 1.05,       // how far below the surface a swimmer's feet float
+  AI_FORD_LOOKAHEAD: 9,      // meters ahead AI probes for deep water
+  LOWLAND_FLOOR: -3.5,       // outside the ravine, ground is kept at least this high (above the water line)
+  LOWLAND_SOFTNESS: 0.02,    // how much of the original dip remains above the floor (keeps gentle hollows)
+  // Overall water amount (v2): 1.0 = the v1 creek (full length, full width). Lower = shorter and
+  // narrower creek with fewer deep sections. 0 = no water. ~0.6 keeps enough deep water for the hover bike to matter.
+  WATER_AMOUNT: 0.6,
+
   // Teams & Drop
   TEAMS: 4,
   TEAM_SIZE: 5,
   MAX_HP: 100,
   MAX_ARMOR: 100,
-  DROP_FLY_TICKS: 360,     // 6 seconds to pick your jump spot before auto-drop
+  // Automatic drop (v2): no manual jump. Squads jump on their own; the player drops right after their squad.
+  SQUAD_DROP_TICK: 75,     // tick when the player's 4 teammates jump (1.25 s after start)
+  PLAYER_DROP_DELAY: 50,   // ticks after the squad jumps before the player is dropped (~0.8 s)
+  ENEMY_DROP_TICK: 60,     // base tick for enemy squad jumps (plus a small per-soldier offset)
   HELI_ALT: 68,
   HELI_SPEED: 22,
   CHUTE_FALL_SPEED: 14,
@@ -611,12 +632,10 @@ export const CONFIG = {
   ZONE_DPS: 4,
 
   // Movement
-  WALK_SPEED: 9.4,
-  SPRINT_SPEED: 14.0,
+  WALK_SPEED: 14.0,          // single on-foot speed (was the v1 sprint speed)
   JUMP_VEL: 10.6,
   PLAYER_RADIUS: 0.75,
   EYE_HEIGHT: 1.72,
-  CREEK_FOOT_FACTOR: 0.62,
 
   // Weapons (index = weaponId)
   // 0: Fists, 1: Battle Axe (melee pickup), 2: Pistol, 3: Rifle, 4: Rocket, 5: Mounted MG
@@ -631,10 +650,11 @@ export const CONFIG = {
 
   // Vehicles
   VEHICLES: {
-    humvee:     { label: "HUMVEE",      seats: 5, maxSpeed: 24, revSpeed: 10, accel: 19, turnRate: 1.9, hp: 280, radius: 2.8, hover: false, hoverH: 0,   creekFactor: 0.68 },
-    motorcycle: { label: "MOTORCYCLE",  seats: 1, maxSpeed: 34, revSpeed: 8,  accel: 28, turnRate: 2.9, hp: 95,  radius: 1.3, hover: false, hoverH: 0,   creekFactor: 0.45 },
-    atv:        { label: "4-WHEELER",   seats: 1, maxSpeed: 27, revSpeed: 10, accel: 24, turnRate: 2.5, hp: 135, radius: 1.5, hover: false, hoverH: 0,   creekFactor: 0.75 },
-    hoverbike:  { label: "HOVER BIKE",  seats: 1, maxSpeed: 32, revSpeed: 12, accel: 27, turnRate: 2.7, hp: 115, radius: 1.5, hover: true,  hoverH: 1.5, creekFactor: 1.0  }
+    // shallowFactor: speed multiplier in shallow water. deepWater: "cross" or "block".
+    humvee:     { label: "HUMVEE",      seats: 5, maxSpeed: 24, revSpeed: 10, accel: 19, turnRate: 1.9, hp: 280, radius: 2.8, hover: false, hoverH: 0,   shallowFactor: 0.68, deepWater: "block" },
+    motorcycle: { label: "MOTORCYCLE",  seats: 1, maxSpeed: 34, revSpeed: 8,  accel: 28, turnRate: 2.9, hp: 95,  radius: 1.3, hover: false, hoverH: 0,   shallowFactor: 0.45, deepWater: "block" },
+    atv:        { label: "4-WHEELER",   seats: 1, maxSpeed: 27, revSpeed: 10, accel: 24, turnRate: 2.5, hp: 135, radius: 1.5, hover: false, hoverH: 0,   shallowFactor: 0.75, deepWater: "block" },
+    hoverbike:  { label: "HOVER BIKE",  seats: 1, maxSpeed: 32, revSpeed: 12, accel: 27, turnRate: 2.7, hp: 115, radius: 1.5, hover: true,  hoverH: 1.5, shallowFactor: 1.0,  deepWater: "cross" }
   },
 
   // AI
@@ -779,23 +799,113 @@ export function createSim(seed) {
       }
     }
 
-    // Carve winding ravine + creek bed
+    // Carve winding ravine + creek bed, with shallow fords at intervals along the ravine
     const rz = ravineCenterZ(x);
     const rd = Math.abs(z - rz);
-    if (rd < CONFIG.RAVINE_HALF_WIDTH) {
-      const u = 1 - rd / CONFIG.RAVINE_HALF_WIDTH;
-      const carve = u * u * (3 - 2 * u) * CONFIG.RAVINE_DEPTH;
+    const waterAmt = clamp(CONFIG.WATER_AMOUNT, 0, 1);
+    const ravineHalf = CONFIG.RAVINE_HALF_WIDTH * (0.45 + 0.55 * waterAmt);
+    // Shorter creek: carve fades out toward the map edges as WATER_AMOUNT drops
+    const creekHalfLen = half * (0.25 + 0.75 * waterAmt);
+    const ax = Math.abs(x);
+    let lenFade = 1;
+    if (ax > creekHalfLen) lenFade = 0;
+    else if (ax > creekHalfLen - 30) lenFade = (creekHalfLen - ax) / 30;
+    if (waterAmt > 0 && lenFade > 0 && rd < ravineHalf) {
+      const u = 1 - rd / ravineHalf;
+      let carve = u * u * (3 - 2 * u) * CONFIG.RAVINE_DEPTH * lenFade;
       // Keep Crossroads bridge area passable
       const cd = Math.sqrt(x * x + z * z);
       const bridgeFactor = cd < 14 ? 0.35 : 1.0;
-      h -= carve * bridgeFactor;
+      let bed = h - carve * bridgeFactor;
+      const fw = fordWeight(x);
+      if (fw > 0) {
+        // Raise the bed so the middle of the ford sits FORD_BED_DEPTH below the surface
+        // (works even where the hills themselves dip low). Banks still slope up out of the water.
+        const targetBed = CONFIG.CREEK_WATER_LEVEL - CONFIG.FORD_BED_DEPTH;
+        // Flat shallow bed across the channel, tapering up only near the ravine rim
+        const wantH = targetBed; // shallow right up to the ravine rim so fords reach dry banks
+        // Plateau: fully shallow across the middle of the ford, blending only at its ends
+        const fa = Math.min(1, fw / 0.55);
+        const fas = fa * fa * (3 - 2 * fa);
+        bed = bed * (1 - fas) + Math.max(bed, wantH) * fas;
+      }
+      h = bed;
+    } else {
+      // Keep low-lying hills outside the ravine from becoming accidental lakes,
+      // so the creek is the one body of water and its fords are the crossings.
+      if (h < CONFIG.LOWLAND_FLOOR) h = CONFIG.LOWLAND_FLOOR + (h - CONFIG.LOWLAND_FLOOR) * CONFIG.LOWLAND_SOFTNESS;
     }
 
     return h;
   }
 
+  // Ford weight 0..1 along the ravine (1 = middle of a shallow ford)
+  const fordPhase = p2;
+  function fordWeight(x) {
+    const sp = CONFIG.FORD_SPACING;
+    let t = ((x + fordPhase * 17) % sp + sp) % sp;
+    const d = Math.abs(t - sp * 0.5);
+    const waterAmt = clamp(CONFIG.WATER_AMOUNT, 0, 1);
+    const fordHalf = Math.min(sp * 0.48, CONFIG.FORD_HALF_WIDTH * (1 + (1 - waterAmt) * 1.2));
+    if (d >= fordHalf) return 0;
+    const u = 1 - d / fordHalf;
+    return u * u * (3 - 2 * u);
+  }
+  // Terrain height before the ravine carve (approx, ignoring town flattening) used to place ford beds
+  function fordBaseH(x) {
+    const z = ravineCenterZ(x);
+    return (
+      sinRad(x * 0.017 + p1) * cosRad(z * 0.016 + p2) * CONFIG.HILL_AMP +
+      sinRad((x + z) * 0.031 + p3) * (CONFIG.HILL_AMP * 0.34) +
+      cosRad((x - z * 0.8) * 0.052 + p2) * 2.1
+    );
+  }
+
+  // 0 = dry, 1 = shallow water, 2 = deep water
+  function waterDepthKind(x, z) {
+    const d = CONFIG.CREEK_WATER_LEVEL - terrainHeight(x, z);
+    if (d <= 0.02) return 0;
+    return d <= CONFIG.DEEP_WATER_DEPTH ? 1 : 2;
+  }
+
   function isInCreek(x, z) {
     return terrainHeight(x, z) < CONFIG.CREEK_WATER_LEVEL + 0.15;
+  }
+
+  // Ford crossing points (middle of each shallow stretch), used by AI routing
+  const fords = [];
+  for (let k = -6; k <= 6; k++) {
+    const sp = CONFIG.FORD_SPACING;
+    const x = sp * 0.5 - fordPhase * 17 + k * sp;
+    if (x < -half + 8 || x > half - 8) continue;
+    fords.push({ x, z: ravineCenterZ(x) });
+  }
+
+  function segmentCrossesDeep(x0, z0, x1, z1) {
+    const dx = x1 - x0, dz = z1 - z0;
+    const len = Math.sqrt(dx * dx + dz * dz);
+    const steps = Math.max(2, Math.ceil(len / 4));
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      if (waterDepthKind(x0 + dx * t, z0 + dz * t) === 2) return true;
+    }
+    return false;
+  }
+
+  // If the straight route to (gx, gz) crosses deep water, aim for the ford that makes the trip shortest.
+  function routeAroundDeep(x, z, gx, gz) {
+    if (fords.length === 0 || !segmentCrossesDeep(x, z, gx, gz)) return [gx, gz];
+    let best = null, bestCost = 1e18;
+    for (let i = 0; i < fords.length; i++) {
+      const f = fords[i];
+      const a = Math.sqrt((f.x - x) * (f.x - x) + (f.z - z) * (f.z - z));
+      const b = Math.sqrt((gx - f.x) * (gx - f.x) + (gz - f.z) * (gz - f.z));
+      if (a + b < bestCost) { bestCost = a + b; best = f; }
+    }
+    if (!best) return [gx, gz];
+    const fd = Math.sqrt((best.x - x) * (best.x - x) + (best.z - z) * (best.z - z));
+    if (fd < 7) return [gx, gz]; // standing in the ford: head on through
+    return [best.x, best.z];
   }
 
   // Generate buildings inside each town
@@ -843,6 +953,15 @@ export function createSim(seed) {
   const loot = [];
   let nextLootId = 1;
   function addLoot(x, z, kind, weaponId, amount) {
+    if (waterDepthKind(x, z) > 0) {
+      // Keep pickups out of the creek: nudge toward the nearest town center until dry
+      let bestT = towns[0], bd = 1e18;
+      for (const t of towns) { const d = (t.x - x) * (t.x - x) + (t.z - z) * (t.z - z); if (d < bd) { bd = d; bestT = t; } }
+      for (let k = 0; k < 40 && waterDepthKind(x, z) > 0; k++) {
+        x += (bestT.x - x) * 0.08;
+        z += (bestT.z - z) * 0.08;
+      }
+    }
     loot.push({
       id: nextLootId++,
       x, z, y: terrainHeight(x, z) + 0.65,
@@ -883,6 +1002,19 @@ export function createSim(seed) {
     const spec = CONFIG.VEHICLES[type];
     const seats = [];
     for (let s = 0; s < spec.seats; s++) seats.push(-1);
+    if (!spec.hover && waterDepthKind(x, z) === 2) {
+      // Never park a wheeled vehicle in deep water: slide it to the nearest dry/shallow spot
+      let best = null;
+      for (let r = 3; r <= 60 && !best; r += 3) {
+        for (let k = 0; k < 16; k++) {
+          const ang = (k / 16) * TWO_PI;
+          const cx = x + cosRad(ang) * r, cz = z + sinRad(ang) * r;
+          if (Math.abs(cx) > half - 8 || Math.abs(cz) > half - 8) continue;
+          if (waterDepthKind(cx, cz) !== 2) { best = [cx, cz]; break; }
+        }
+      }
+      if (best) { x = best[0]; z = best[1]; }
+    }
     const vy = Math.max(terrainHeight(x, z), CONFIG.CREEK_WATER_LEVEL) + (spec.hover ? spec.hoverH : 0);
     vehicles.push({
       id: nextVehId++,
@@ -896,7 +1028,8 @@ export function createSim(seed) {
       seats,
       turretYaw: yaw,
       turretPitch: 0,
-      turretCd: 0
+      turretCd: 0,
+      deepWarnTick: -999
     });
   }
   const vTypes = ["humvee", "motorcycle", "atv", "hoverbike"];
@@ -966,7 +1099,11 @@ export function createSim(seed) {
         lastHitBy: -1,
         lastDamagedTick: -999,
         // AI state
-        aiDropTick: 70 + Math.floor(rng() * 140),
+        dropTick: isPlayer
+          ? CONFIG.SQUAD_DROP_TICK + CONFIG.PLAYER_DROP_DELAY
+          : team === 0
+            ? CONFIG.SQUAD_DROP_TICK + m * 4
+            : CONFIG.ENEMY_DROP_TICK + Math.floor(rng() * 90),
         aiTargetId: -1,
         aiGoalX: towns[team].x,
         aiGoalZ: towns[team].z,
@@ -1287,7 +1424,7 @@ export function createSim(seed) {
     if (c.phase === "heli") {
       const h = helis[c.team];
       c.x = h.x; c.y = h.y - 2.2; c.z = h.z;
-      const shouldDrop = (mask & INPUT_BITS.JUMP) || (tick >= CONFIG.DROP_FLY_TICKS);
+      const shouldDrop = tick >= c.dropTick;
       if (shouldDrop) {
         c.phase = "chute";
         // Spread team slightly on exit
@@ -1363,8 +1500,8 @@ export function createSim(seed) {
           if (mask & INPUT_BITS.LEFT) steer += 1;
           if (mask & INPUT_BITS.RIGHT) steer -= 1;
 
-          const inCreek = isInCreek(v.x, v.z);
-          const maxS = spec.maxSpeed * (inCreek ? spec.creekFactor : 1);
+          const wk = waterDepthKind(v.x, v.z);
+          const maxS = spec.maxSpeed * (wk === 1 ? spec.shallowFactor : 1);
           if (throttle > 0) v.speed = Math.min(maxS, v.speed + spec.accel * dt);
           else if (throttle < 0) v.speed = Math.max(-spec.revSpeed, v.speed - spec.accel * 1.2 * dt);
           else v.speed *= 0.94;
@@ -1377,11 +1514,20 @@ export function createSim(seed) {
           const nx = v.x - sinRad(v.yaw) * v.speed * dt;
           const nz = v.z - cosRad(v.yaw) * v.speed * dt;
           const pos = resolveStaticCollisions(nx, nz, spec.radius);
-          v.x = pos[0]; v.z = pos[1];
+          if (spec.deepWater === "block" && waterDepthKind(pos[0], pos[1]) === 2 && waterDepthKind(v.x, v.z) !== 2) {
+            // Deep water blocks wheeled vehicles: stop at the edge (hover bike skims over)
+            v.speed = 0;
+            if (c.isPlayer && tick - v.deepWarnTick > 90) {
+              v.deepWarnTick = tick;
+              emit({ type: "toast", text: "Deep water! Find a shallow ford or a hover bike." });
+            }
+          } else {
+            v.x = pos[0]; v.z = pos[1];
+          }
           const baseY = Math.max(terrainHeight(v.x, v.z), CONFIG.CREEK_WATER_LEVEL);
           v.y = baseY + (spec.hover ? spec.hoverH : 0);
 
-          if (c.isPlayer && v.type === "hoverbike" && inCreek) {
+          if (c.isPlayer && v.type === "hoverbike" && waterDepthKind(v.x, v.z) === 2) {
             awardAch("hover_lord");
           }
 
@@ -1448,8 +1594,11 @@ export function createSim(seed) {
     if (mask & INPUT_BITS.RIGHT) mx += 1;
     if (mask & INPUT_BITS.LEFT) mx -= 1;
 
-    const inCreek = isInCreek(c.x, c.z);
-    const spd = ((mask & INPUT_BITS.SPRINT) ? CONFIG.SPRINT_SPEED : CONFIG.WALK_SPEED) * (inCreek ? CONFIG.CREEK_FOOT_FACTOR : 1);
+    const wkFoot = waterDepthKind(c.x, c.z);
+    const swimming = wkFoot === 2;
+    // Deep water: swim (slow). Shallow water: wade (mildly slowed).
+    const footFactor = swimming ? CONFIG.DEEP_SWIM_FACTOR : wkFoot === 1 ? CONFIG.SHALLOW_FOOT_FACTOR : 1;
+    const spd = CONFIG.WALK_SPEED * footFactor;
     if (mx !== 0 || mz !== 0) {
       const len = Math.sqrt(mx * mx + mz * mz);
       mx /= len; mz /= len;
@@ -1462,7 +1611,7 @@ export function createSim(seed) {
       c.vz *= 0.72;
     }
 
-    if ((mask & INPUT_BITS.JUMP) && c.onGround) {
+    if ((mask & INPUT_BITS.JUMP) && c.onGround && !swimming) {
       c.vy = CONFIG.JUMP_VEL;
       c.onGround = false;
     }
@@ -1473,7 +1622,8 @@ export function createSim(seed) {
     c.z = pos[1];
     c.y += c.vy * dt;
 
-    const gh = Math.max(terrainHeight(c.x, c.z), CONFIG.CREEK_WATER_LEVEL - 0.65);
+    let gh = terrainHeight(c.x, c.z);
+    if (waterDepthKind(c.x, c.z) === 2) gh = Math.max(gh, CONFIG.CREEK_WATER_LEVEL - CONFIG.SWIM_SUBMERGE);
     if (c.y <= gh) {
       c.y = gh;
       c.vy = 0;
@@ -1527,18 +1677,60 @@ export function createSim(seed) {
 
   // AI decision generator -> produces the exact same packed input integer!
   function computeAIInput(c) {
+    return steerAIAroundDeepWater(c, computeAIIntent(c));
+  }
+
+  // Post-process AI input: if heading into deep water, detour toward a shallow ford.
+  // On-foot AI can swim, but fords are faster; wheeled vehicles cannot enter deep water at all.
+  function steerAIAroundDeepWater(c, packed) {
+    if (c.phase !== "ground") return packed;
+    const u = unpackInput(packed);
+    if (!(u.mask & INPUT_BITS.UP)) return packed;
+    let heading = yawQToRad(u.yawQ);
+    let driving = false;
+    if (c.vehId >= 0) {
+      if (c.seatIdx !== 0) return packed;
+      const v = findVehicle(c.vehId);
+      if (!v || CONFIG.VEHICLES[v.type].deepWater === "cross") return packed;
+      heading = v.yaw;
+      driving = true;
+    }
+    const look = CONFIG.AI_FORD_LOOKAHEAD;
+    let aheadDeep = waterDepthKind(c.x, c.z) === 2 && !driving;
+    for (let k = 1; k <= 3 && !aheadDeep; k++) {
+      const d = look * k / 3;
+      if (waterDepthKind(c.x - sinRad(heading) * d, c.z - cosRad(heading) * d) === 2) aheadDeep = true;
+    }
+    const gx = c.x - sinRad(heading) * 45;
+    const gz = c.z - cosRad(heading) * 45;
+    if (!aheadDeep && !segmentCrossesDeep(c.x, c.z, gx, gz)) return packed;
+    const r = routeAroundDeep(c.x, c.z, gx, gz);
+    if (r[0] === gx && r[1] === gz) {
+      if (!aheadDeep) return packed;
+      // Already at a ford but deep water is straight ahead: aim across the ford (perpendicular to ravine)
+      const side = (c.z - ravineCenterZ(c.x)) >= 0 ? -1 : 1;
+      const tx = c.x, tz = ravineCenterZ(c.x) + side * (CONFIG.RAVINE_HALF_WIDTH + 6);
+      r[0] = tx; r[1] = tz;
+    }
+    const want = atan2Det(-(r[0] - c.x), -(r[1] - c.z));
+    if (driving) {
+      const v = findVehicle(c.vehId);
+      const diff = wrapAngle(want - v.yaw);
+      let mask = u.mask & ~(INPUT_BITS.LEFT | INPUT_BITS.RIGHT);
+      if (diff > 0.12) mask |= INPUT_BITS.LEFT;
+      else if (diff < -0.12) mask |= INPUT_BITS.RIGHT;
+      return packInput(mask, u.yawQ, u.pitchQ);
+    }
+    return packInput(u.mask, radToYawQ(want), u.pitchQ);
+  }
+
+  function computeAIIntent(c) {
     let mask = 0;
     let aimYaw = c.yaw;
     let aimPitch = 0;
 
     if (c.phase === "heli") {
-      // Teammates jump right after the human player jumps!
-      if (c.team === 0) {
-        const p = combatants[0];
-        if (p.phase !== "heli" || tick >= c.aiDropTick + 40) mask |= INPUT_BITS.JUMP;
-      } else if (tick >= c.aiDropTick) {
-        mask |= INPUT_BITS.JUMP;
-      }
+      // Drops are automatic for everyone in v2
       return packInput(mask, radToYawQ(aimYaw), 64);
     }
 
@@ -1576,7 +1768,7 @@ export function createSim(seed) {
             mask |= INPUT_BITS.INTERACT;
           } else if (d2 < 55 * 55) {
             aimYaw = atan2Det(-dx, -dz);
-            mask |= INPUT_BITS.UP | INPUT_BITS.SPRINT;
+            mask |= INPUT_BITS.UP;
             return packInput(mask, radToYawQ(aimYaw), 64);
           }
         }
@@ -1648,7 +1840,7 @@ export function createSim(seed) {
       if (bestLoot) {
         const dx = bestLoot.x - c.x, dz = bestLoot.z - c.z;
         aimYaw = atan2Det(-dx, -dz);
-        mask |= INPUT_BITS.UP | INPUT_BITS.SPRINT;
+        mask |= INPUT_BITS.UP;
         return packInput(mask, radToYawQ(aimYaw), 64);
       }
     }
@@ -1670,7 +1862,7 @@ export function createSim(seed) {
 
       const w = getEquippedWeapon(c);
       if (w.melee) {
-        mask |= INPUT_BITS.UP | INPUT_BITS.SPRINT;
+        mask |= INPUT_BITS.UP;
         if (dist < w.range + 0.5) mask |= INPUT_BITS.FIRE;
       } else {
         if (dist > 34) mask |= INPUT_BITS.UP;
@@ -1689,7 +1881,7 @@ export function createSim(seed) {
       const dx = gx - c.x, dz = gz - c.z;
       if (dx * dx + dz * dz > CONFIG.AI_ALLY_FOLLOW_DIST * CONFIG.AI_ALLY_FOLLOW_DIST) {
         aimYaw = atan2Det(-dx, -dz);
-        mask |= INPUT_BITS.UP | INPUT_BITS.SPRINT;
+        mask |= INPUT_BITS.UP;
       } else if (dx * dx + dz * dz > 25) {
         aimYaw = atan2Det(-dx, -dz);
         mask |= INPUT_BITS.UP;
@@ -1699,7 +1891,7 @@ export function createSim(seed) {
       const dCenter = Math.sqrt(c.x * c.x + c.z * c.z);
       if (dCenter > Math.max(18, zoneRadius * 0.55)) {
         aimYaw = atan2Det(-c.x, -c.z);
-        mask |= INPUT_BITS.UP | INPUT_BITS.SPRINT;
+        mask |= INPUT_BITS.UP;
       } else {
         // Patrol around center looking for fights
         const pAng = (tick * 0.004) + c.team * 1.57;
@@ -1809,7 +2001,7 @@ export function createSim(seed) {
       if (!h.active) continue;
       h.x -= sinRad(h.yaw) * (CONFIG.HELI_SPEED / TICK_RATE);
       h.z -= cosRad(h.yaw) * (CONFIG.HELI_SPEED / TICK_RATE);
-      if (tick > CONFIG.DROP_FLY_TICKS + 300) h.active = false;
+      if (tick > CONFIG.SQUAD_DROP_TICK + CONFIG.PLAYER_DROP_DELAY + 300) h.active = false;
     }
 
     // Shrinking zone
@@ -1834,7 +2026,9 @@ export function createSim(seed) {
       if (v.seats[0] === -1 && Math.abs(v.speed) > 0.05) {
         v.speed *= 0.92;
         const pos = resolveStaticCollisions(v.x - sinRad(v.yaw) * v.speed / TICK_RATE, v.z - cosRad(v.yaw) * v.speed / TICK_RATE, CONFIG.VEHICLES[v.type].radius);
-        v.x = pos[0]; v.z = pos[1];
+        if (!(CONFIG.VEHICLES[v.type].deepWater === "block" && waterDepthKind(pos[0], pos[1]) === 2)) {
+          v.x = pos[0]; v.z = pos[1];
+        } else v.speed = 0;
         const spec = CONFIG.VEHICLES[v.type];
         v.y = Math.max(terrainHeight(v.x, v.z), CONFIG.CREEK_WATER_LEVEL) + (spec.hover ? spec.hoverH : 0);
       }
@@ -1933,7 +2127,7 @@ export function createSim(seed) {
     // Read-only state accessors for renderer
     state: {
       towns, buildings, trees, loot, vehicles, helis, combatants, projectiles, events,
-      terrainHeight, isInCreek, ravineCenterZ, getEquippedWeapon
+      terrainHeight, isInCreek, ravineCenterZ, getEquippedWeapon, waterDepthKind, fords
     }
   };
   return simObj;
@@ -2180,24 +2374,163 @@ const sunLight = new THREE.DirectionalLight(0xfff5d6, 1.05);
 sunLight.position.set(120, 180, 90);
 scene.add(sunLight);
 
-// First-person viewmodel attached to camera
+// ---------- v2 model helpers ----------
+const MAT = {};
+function lam(color, opts) {
+  const key = color + "|" + (opts ? JSON.stringify(opts) : "");
+  if (!MAT[key]) MAT[key] = new THREE.MeshLambertMaterial(Object.assign({ color }, opts || {}));
+  return MAT[key];
+}
+function basic(color, opts) {
+  const key = "b" + color + "|" + (opts ? JSON.stringify(opts) : "");
+  if (!MAT[key]) MAT[key] = new THREE.MeshBasicMaterial(Object.assign({ color }, opts || {}));
+  return MAT[key];
+}
+function box3(w, h, d, mat, x, y, z, parent) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  m.position.set(x || 0, y || 0, z || 0);
+  if (parent) parent.add(m);
+  return m;
+}
+function cyl(rt, rb, h, seg, mat, x, y, z, parent) {
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, seg), mat);
+  m.position.set(x || 0, y || 0, z || 0);
+  if (parent) parent.add(m);
+  return m;
+}
+// Wheel with tire + hub, axle along X
+function makeWheel(radius, width, hubColor) {
+  const g = new THREE.Group();
+  const tire = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, width, 12), lam(0x17191c));
+  tire.rotation.z = Math.PI / 2;
+  g.add(tire);
+  const tread = new THREE.Mesh(new THREE.CylinderGeometry(radius * 1.02, radius * 1.02, width * 0.45, 12), lam(0x26292d));
+  tread.rotation.z = Math.PI / 2;
+  g.add(tread);
+  const hub = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.48, radius * 0.48, width * 1.06, 8), lam(hubColor || 0x8d949c));
+  hub.rotation.z = Math.PI / 2;
+  g.add(hub);
+  return g;
+}
+
+// ---------- First-person viewmodels: arms + detailed weapons ----------
 const vmGroup = new THREE.Group();
-vmGroup.position.set(0.32, -0.28, -0.55);
+vmGroup.position.set(0.3, -0.27, -0.55);
 camera.add(vmGroup);
-const vmFist = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 0.22), new THREE.MeshLambertMaterial({ color: 0xe6b89c }));
-const vmAxe = new THREE.Group();
-vmAxe.add(new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.55, 6), new THREE.MeshLambertMaterial({ color: 0x7a4e2a })));
-const axeBlade = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.22, 0.2), new THREE.MeshLambertMaterial({ color: 0xc5d0dc }));
-axeBlade.position.set(0, 0.2, -0.09); vmAxe.add(axeBlade);
-const vmPistol = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.12, 0.32), new THREE.MeshLambertMaterial({ color: 0x2b3440 }));
-const vmRifle = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.12, 0.68), new THREE.MeshLambertMaterial({ color: 0x1f2830 }));
-const vmRocket = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.09, 0.85, 8), new THREE.MeshLambertMaterial({ color: 0x4b633c }));
-vmRocket.rotation.x = Math.PI / 2;
-const vmMG = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 0.85, 8), new THREE.MeshLambertMaterial({ color: 0x24282e }));
-vmMG.rotation.x = Math.PI / 2;
-const vmWheel = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.03, 6, 16), new THREE.MeshLambertMaterial({ color: 0x1d2228 }));
-vmWheel.position.set(-0.32, -0.08, 0.05);
-const vmModels = [vmFist, vmAxe, vmPistol, vmRifle, vmRocket, vmMG, vmWheel];
+const SKIN = 0xd9a57f;
+const SLEEVE = 0x3f6fa8; // player is always Alpha (blue)
+
+function addArm(parent, x, y, z, len, rotX) {
+  const arm = new THREE.Group();
+  arm.position.set(x, y, z);
+  arm.rotation.x = rotX || 0;
+  const sleeve = cyl(0.052, 0.06, len * 0.55, 7, lam(SLEEVE), 0, -len * 0.28, 0.02, arm);
+  sleeve.rotation.x = Math.PI / 2.3;
+  const fore = cyl(0.045, 0.05, len * 0.5, 7, lam(SKIN), 0, -len * 0.05, -len * 0.3, arm);
+  fore.rotation.x = Math.PI / 2;
+  const hand = new THREE.Mesh(new THREE.SphereGeometry(0.058, 7, 6), lam(SKIN));
+  hand.position.set(0, 0, -len * 0.56);
+  hand.scale.set(1, 0.9, 1.2);
+  arm.add(hand);
+  parent.add(arm);
+  return arm;
+}
+
+function makeVmFists() {
+  const g = new THREE.Group();
+  const mk = (x, z) => {
+    const a = new THREE.Group();
+    a.position.set(x, -0.04, z);
+    const sleeve = cyl(0.055, 0.065, 0.26, 7, lam(SLEEVE), 0, -0.06, 0.2, a);
+    sleeve.rotation.x = Math.PI / 2.1;
+    const fist = new THREE.Mesh(new THREE.SphereGeometry(0.075, 8, 6), lam(SKIN));
+    fist.scale.set(1, 0.95, 1.15);
+    a.add(fist);
+    const knuck = box3(0.1, 0.03, 0.04, lam(0xc9926d), 0, 0.045, -0.04, a);
+    g.add(a);
+    return a;
+  };
+  g.userData.left = mk(-0.2, -0.02);
+  g.userData.right = mk(0.08, -0.08);
+  return g;
+}
+function makeVmAxe() {
+  const g = new THREE.Group();
+  const haft = cyl(0.02, 0.026, 0.78, 6, lam(0x8a5a32), 0, 0.05, -0.1, g);
+  haft.rotation.x = Math.PI / 2.4;
+  const head = box3(0.035, 0.2, 0.16, lam(0xb9c3cc), 0, 0.3, -0.3, g);
+  const edge = box3(0.012, 0.24, 0.05, lam(0xe3e9ee), 0, 0.3, -0.39, g);
+  addArm(g, 0.02, -0.16, 0.12, 0.3, 0);
+  return g;
+}
+function makeVmPistol() {
+  const g = new THREE.Group();
+  box3(0.055, 0.07, 0.26, lam(0x2c333c), 0, 0.02, -0.1, g);
+  box3(0.058, 0.025, 0.27, lam(0x454e59), 0, 0.065, -0.1, g);
+  const grip = box3(0.05, 0.14, 0.07, lam(0x1c2127), 0, -0.07, 0.0, g);
+  grip.rotation.x = -0.25;
+  box3(0.012, 0.02, 0.012, lam(0xd8dde2), 0, 0.085, -0.22, g);
+  const barrel = cyl(0.014, 0.014, 0.04, 6, lam(0x0e1013), 0, 0.03, -0.24, g);
+  barrel.rotation.x = Math.PI / 2;
+  addArm(g, 0.0, -0.2, 0.14, 0.32, 0);
+  addArm(g, -0.07, -0.2, 0.12, 0.3, 0);
+  return g;
+}
+function makeVmRifle() {
+  const g = new THREE.Group();
+  box3(0.06, 0.085, 0.42, lam(0x2a3138), 0, 0.0, -0.12, g);
+  const stock = box3(0.05, 0.09, 0.22, lam(0x5a4632), 0, -0.02, 0.18, g);
+  const barrel = cyl(0.014, 0.014, 0.34, 6, lam(0x15181c), 0, 0.015, -0.48, g);
+  barrel.rotation.x = Math.PI / 2;
+  box3(0.075, 0.06, 0.2, lam(0x3b444d), 0, -0.005, -0.36, g);
+  const mag = box3(0.04, 0.16, 0.07, lam(0x1d2228), 0, -0.11, -0.1, g);
+  mag.rotation.x = 0.2;
+  const grip = box3(0.04, 0.11, 0.05, lam(0x1d2228), 0, -0.08, 0.04, g);
+  grip.rotation.x = -0.3;
+  box3(0.03, 0.04, 0.1, lam(0x111417), 0, 0.065, -0.12, g);
+  addArm(g, 0.0, -0.2, 0.12, 0.32, 0);
+  addArm(g, -0.05, -0.16, -0.22, 0.34, 0);
+  return g;
+}
+function makeVmRocket() {
+  const g = new THREE.Group();
+  const tube = cyl(0.075, 0.075, 0.95, 10, lam(0x4d6438), 0, 0.06, -0.15, g);
+  tube.rotation.x = Math.PI / 2;
+  const muzzle = cyl(0.095, 0.08, 0.1, 10, lam(0x2e3b24), 0, 0.06, -0.64, g);
+  muzzle.rotation.x = Math.PI / 2;
+  const back = cyl(0.08, 0.1, 0.12, 10, lam(0x2e3b24), 0, 0.06, 0.34, g);
+  back.rotation.x = Math.PI / 2;
+  box3(0.05, 0.05, 0.16, lam(0x1d2228), 0.0, 0.15, -0.1, g);
+  box3(0.035, 0.1, 0.05, lam(0x1d2228), 0, -0.04, -0.02, g);
+  const tip = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.12, 8), lam(0xb5432f));
+  tip.rotation.x = -Math.PI / 2;
+  tip.position.set(0, 0.06, -0.72);
+  g.add(tip);
+  addArm(g, 0.0, -0.16, 0.06, 0.32, 0);
+  addArm(g, -0.08, -0.1, -0.2, 0.34, 0);
+  return g;
+}
+function makeVmMG() {
+  const g = new THREE.Group();
+  box3(0.09, 0.1, 0.4, lam(0x2b3026), 0, 0.0, -0.05, g);
+  const barrel = cyl(0.02, 0.022, 0.55, 8, lam(0x15181c), 0, 0.01, -0.5, g);
+  barrel.rotation.x = Math.PI / 2;
+  const jacket = cyl(0.035, 0.035, 0.3, 8, lam(0x3a4034), 0, 0.01, -0.38, g);
+  jacket.rotation.x = Math.PI / 2;
+  box3(0.12, 0.1, 0.12, lam(0x4b5336), -0.1, -0.02, -0.02, g);
+  box3(0.025, 0.025, 0.12, lam(0x15181c), -0.05, -0.02, 0.2, g);
+  box3(0.025, 0.025, 0.12, lam(0x15181c), 0.05, -0.02, 0.2, g);
+  addArm(g, -0.06, -0.16, 0.26, 0.3, 0);
+  addArm(g, 0.06, -0.16, 0.26, 0.3, 0);
+  return g;
+}
+const vmFist = makeVmFists();
+const vmAxe = makeVmAxe();
+const vmPistol = makeVmPistol();
+const vmRifle = makeVmRifle();
+const vmRocket = makeVmRocket();
+const vmMG = makeVmMG();
+const vmModels = [vmFist, vmAxe, vmPistol, vmRifle, vmRocket, vmMG];
 vmModels.forEach((m) => { m.visible = false; vmGroup.add(m); });
 
 let worldGroup = null;
@@ -2215,10 +2548,6 @@ function clearWorld() {
     scene.remove(worldGroup);
     worldGroup.traverse((o) => {
       if (o.geometry) o.geometry.dispose();
-      if (o.material) {
-        if (Array.isArray(o.material)) o.material.forEach(m => m.dispose());
-        else o.material.dispose();
-      }
     });
   }
   worldGroup = new THREE.Group();
@@ -2231,105 +2560,421 @@ function clearWorld() {
   fxList = [];
 }
 
-function makeSoldierMesh(team) {
+// ---------- Humanoid characters ----------
+const SKIN_TONES = [0xf1c9a5, 0xd9a57f, 0xb97d55, 0x8d5a3b, 0x6b422c, 0xe8b892];
+const TEAM_DARK = [0x245f96, 0x9c2a2a, 0xa35e12, 0x6d2fa3];
+
+function makeHeldWeapon(id) {
   const g = new THREE.Group();
-  const bodyMat = new THREE.MeshLambertMaterial({ color: TEAM_COLORS[team] });
-  const skinMat = new THREE.MeshLambertMaterial({ color: 0xe6b89c });
-  const darkMat = new THREE.MeshLambertMaterial({ color: 0x1f2630 });
+  if (id === 1) {
+    const haft = cyl(0.018, 0.022, 0.7, 6, lam(0x8a5a32), 0, 0.1, 0, g);
+    box3(0.03, 0.18, 0.15, lam(0xc2ccd5), 0, 0.4, -0.05, g);
+  } else if (id === 2) {
+    box3(0.045, 0.06, 0.22, lam(0x2c333c), 0, 0, -0.08, g);
+    const grip = box3(0.04, 0.1, 0.055, lam(0x1c2127), 0, -0.07, 0.0, g);
+    grip.rotation.x = -0.25;
+  } else if (id === 3) {
+    box3(0.05, 0.07, 0.5, lam(0x2a3138), 0, 0, -0.15, g);
+    box3(0.045, 0.08, 0.18, lam(0x5a4632), 0, -0.01, 0.16, g);
+    const barrel = cyl(0.012, 0.012, 0.22, 6, lam(0x15181c), 0, 0.01, -0.48, g);
+    barrel.rotation.x = Math.PI / 2;
+    box3(0.035, 0.13, 0.06, lam(0x1d2228), 0, -0.09, -0.12, g);
+  } else if (id === 4) {
+    const tube = cyl(0.06, 0.06, 0.9, 8, lam(0x4d6438), 0, 0.05, -0.1, g);
+    tube.rotation.x = Math.PI / 2;
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.1, 7), lam(0xb5432f));
+    tip.rotation.x = -Math.PI / 2;
+    tip.position.set(0, 0.05, -0.6);
+    g.add(tip);
+  }
+  return g;
+}
 
-  const legs = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.72, 0.34), darkMat);
-  legs.position.y = 0.36; g.add(legs);
-  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.74, 0.38), bodyMat);
-  torso.position.y = 1.08; g.add(torso);
-  const head = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.42, 0.42), skinMat);
-  head.position.y = 1.66; g.add(head);
-  const helmet = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.18, 0.46), bodyMat);
-  helmet.position.y = 1.84; g.add(helmet);
+function makeSoldierMesh(team, idx) {
+  const g = new THREE.Group();
+  const uniform = lam(TEAM_COLORS[team]);
+  const uniformDark = lam(TEAM_DARK[team]);
+  const skin = lam(SKIN_TONES[(idx * 7 + team * 3) % SKIN_TONES.length]);
+  const pants = lam(0x3b4034);
+  const boots = lam(0x23201c);
+  const vest = lam(0x2f3430);
 
-  // Parachute canopy (shown during chute phase)
-  const chute = new THREE.Mesh(
-    new THREE.SphereGeometry(2.1, 8, 5, 0, Math.PI * 2, 0, Math.PI * 0.5),
-    new THREE.MeshLambertMaterial({ color: TEAM_COLORS[team], side: THREE.DoubleSide })
+  // Legs: pivot at hip
+  function makeLeg(side) {
+    const leg = new THREE.Group();
+    leg.position.set(side * 0.12, 0.9, 0);
+    box3(0.19, 0.44, 0.2, pants, 0, -0.22, 0, leg);
+    const shin = new THREE.Group();
+    shin.position.set(0, -0.44, 0);
+    box3(0.17, 0.36, 0.18, pants, 0, -0.18, 0, shin);
+    box3(0.19, 0.14, 0.27, boots, 0, -0.38, -0.035, shin);
+    leg.add(shin);
+    leg.userData.shin = shin;
+    return leg;
+  }
+  const legL = makeLeg(-1), legR = makeLeg(1);
+  g.add(legL); g.add(legR);
+
+  // Pelvis + torso
+  box3(0.4, 0.2, 0.24, pants, 0, 0.96, 0, g);
+  const torso = new THREE.Group();
+  torso.position.set(0, 1.04, 0);
+  g.add(torso);
+  box3(0.46, 0.56, 0.27, uniform, 0, 0.28, 0, torso);
+  box3(0.48, 0.34, 0.31, vest, 0, 0.3, 0, torso);          // tactical vest
+  box3(0.12, 0.1, 0.04, uniformDark, -0.12, 0.3, -0.17, torso); // pouches
+  box3(0.12, 0.1, 0.04, uniformDark, 0.12, 0.3, -0.17, torso);
+  box3(0.42, 0.06, 0.29, lam(0x3a2f22), 0, 0.02, 0, torso);  // belt
+  box3(0.2, 0.26, 0.14, uniformDark, 0, 0.3, 0.2, torso);    // backpack
+  cyl(0.07, 0.08, 0.1, 7, skin, 0, 0.6, 0, torso);           // neck
+
+  // Head
+  const head = new THREE.Group();
+  head.position.set(0, 0.66, 0);
+  torso.add(head);
+  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.17, 10, 8), skin);
+  skull.scale.set(0.95, 1.08, 1);
+  skull.position.y = 0.14;
+  head.add(skull);
+  const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.195, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.55), uniform);
+  helmet.position.y = 0.17;
+  helmet.scale.set(1, 0.95, 1.05);
+  head.add(helmet);
+  const brim = cyl(0.22, 0.22, 0.025, 10, uniformDark, 0, 0.15, -0.02, head);
+  brim.scale.set(1, 1, 1.08);
+  box3(0.2, 0.045, 0.03, lam(0x151a20), 0, 0.15, -0.155, head); // visor / eyes band
+  box3(0.05, 0.05, 0.04, skin, 0, 0.09, -0.17, head);          // nose
+
+  // Arms: pivot at shoulder
+  function makeArm(side) {
+    const arm = new THREE.Group();
+    arm.position.set(side * 0.29, 0.5, 0);
+    box3(0.15, 0.3, 0.16, uniform, 0, -0.15, 0, arm);
+    const fore = new THREE.Group();
+    fore.position.set(0, -0.3, 0);
+    box3(0.13, 0.26, 0.14, uniform, 0, -0.13, 0, fore);
+    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.065, 7, 6), skin);
+    hand.position.set(0, -0.29, 0);
+    fore.add(hand);
+    arm.add(fore);
+    arm.userData.fore = fore;
+    return arm;
+  }
+  const armL = makeArm(-1), armR = makeArm(1);
+  torso.add(armL); torso.add(armR);
+
+  // Held weapons (one per weapon id, toggled)
+  const held = {};
+  [1, 2, 3, 4].forEach((id) => {
+    const w = makeHeldWeapon(id);
+    w.visible = false;
+    w.position.set(0, -0.3, -0.08);
+    armR.userData.fore.add(w);
+    held[id] = w;
+  });
+
+  // Parachute canopy + lines + risers
+  const chute = new THREE.Group();
+  const canopy = new THREE.Mesh(
+    new THREE.SphereGeometry(2.4, 12, 6, 0, Math.PI * 2, 0, Math.PI * 0.5),
+    lam(TEAM_COLORS[team], { side: THREE.DoubleSide })
   );
-  chute.position.y = 3.2; chute.visible = false; g.add(chute);
+  canopy.scale.set(1, 0.62, 1);
+  chute.add(canopy);
+  const stripe = new THREE.Mesh(
+    new THREE.SphereGeometry(2.43, 12, 6, 0, Math.PI * 0.5, 0, Math.PI * 0.5),
+    lam(0xf4f1e6, { side: THREE.DoubleSide })
+  );
+  stripe.scale.set(1, 0.62, 1);
+  chute.add(stripe);
+  const lineMat = basic(0xe8e8e8);
+  [[-0.3, -0.2], [0.3, -0.2], [-0.3, 0.2], [0.3, 0.2]].forEach(([lx, lz]) => {
+    const pts = [new THREE.Vector3(lx * 7, 0.1, lz * 7), new THREE.Vector3(lx, -3.0, lz)];
+    chute.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), lineMat));
+  });
+  chute.position.y = 5.0;
+  chute.visible = false;
+  g.add(chute);
 
   // Friendly overhead marker
   let chevron = null;
   if (team === 0) {
-    chevron = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.24, 0),
-      new THREE.MeshBasicMaterial({ color: 0x5ec2ff })
-    );
-    chevron.position.y = 2.45; g.add(chevron);
+    chevron = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.3, 4), basic(0x5ec2ff));
+    chevron.rotation.x = Math.PI;
+    chevron.position.y = 2.3;
+    g.add(chevron);
   }
-  g.userData = { chute, chevron };
+  g.userData = { chute, chevron, legL, legR, armL, armR, torso, head, held, phase: (idx * 1.7) % 6.28, lastX: 0, lastZ: 0, speed: 0 };
   return g;
 }
 
+// Pose + animate a humanoid. mode: "stand" | "sit" | "ride" | "chute" | "swim" | "gunner"
+function animateSoldier(sm, c, dt, time) {
+  const u = sm.userData;
+  const dx = c.x - u.lastX, dz = c.z - u.lastZ;
+  u.lastX = c.x; u.lastZ = c.z;
+  const inst = dt > 0 ? Math.hypot(dx, dz) / dt : 0;
+  u.speed += (Math.min(inst, 16) - u.speed) * Math.min(1, dt * 8);
+
+  const seated = c.vehId >= 0;
+  const swim = !seated && c.phase === "ground" && sim.state.waterDepthKind(c.x, c.z) === 2;
+  const moving = u.speed > 0.5 && !seated;
+  const freq = 5.5 + u.speed * 0.55;
+  u.phase += dt * (moving ? freq : 2.0);
+  const amp = moving ? Math.min(0.85, 0.25 + u.speed * 0.055) : 0;
+  const sw = Math.sin(u.phase) * amp;
+
+  // reset
+  u.legL.rotation.set(0, 0, 0); u.legR.rotation.set(0, 0, 0);
+  u.legL.userData.shin.rotation.x = 0; u.legR.userData.shin.rotation.x = 0;
+  u.armL.rotation.set(0, 0, -0.08); u.armR.rotation.set(0, 0, 0.08);
+  u.armL.userData.fore.rotation.x = -0.15; u.armR.userData.fore.rotation.x = -0.15;
+  u.torso.rotation.set(0, 0, 0);
+  sm.scale.set(1, 1, 1);
+
+  const wid = c.slots[c.activeSlot];
+  const armed = wid >= 2;
+  for (const k in u.held) u.held[k].visible = false;
+
+  if (c.phase === "chute") {
+    u.armL.rotation.x = -2.7; u.armR.rotation.x = -2.7;
+    u.legL.rotation.x = 0.25; u.legR.rotation.x = -0.15;
+    u.legL.userData.shin.rotation.x = 0.5; u.legR.userData.shin.rotation.x = 0.5;
+  } else if (seated) {
+    // sitting: thighs forward, knees bent
+    u.legL.rotation.x = -1.45; u.legR.rotation.x = -1.45;
+    u.legL.userData.shin.rotation.x = 1.35; u.legR.userData.shin.rotation.x = 1.35;
+    if (c.seatIdx === 0) {
+      // driver / rider: arms forward to wheel or bars
+      u.armL.rotation.x = -1.15; u.armR.rotation.x = -1.15;
+      u.armL.userData.fore.rotation.x = -0.35; u.armR.userData.fore.rotation.x = -0.35;
+    } else if (c.seatIdx === 1) {
+      u.armL.rotation.x = -1.35; u.armR.rotation.x = -1.35;
+    } else {
+      u.armL.rotation.x = -1.0; u.armR.rotation.x = -1.0;
+      if (armed && u.held[wid]) { u.held[wid].visible = true; }
+    }
+  } else if (swim) {
+    u.torso.rotation.x = 0.9;
+    const s = Math.sin(time * 6 + u.phase);
+    u.armL.rotation.x = -2.4 + s * 0.6; u.armR.rotation.x = -2.4 - s * 0.6;
+    u.legL.rotation.x = s * 0.4; u.legR.rotation.x = -s * 0.4;
+  } else {
+    u.legL.rotation.x = sw; u.legR.rotation.x = -sw;
+    u.legL.userData.shin.rotation.x = Math.max(0, -sw) * 0.8;
+    u.legR.userData.shin.rotation.x = Math.max(0, sw) * 0.8;
+    if (armed) {
+      // two-handed weapon hold, aimed forward
+      u.armR.rotation.x = -1.35; u.armL.rotation.x = -1.25;
+      u.armL.rotation.y = -0.45;
+      u.armR.userData.fore.rotation.x = -0.1; u.armL.userData.fore.rotation.x = -0.3;
+      if (u.held[wid]) { u.held[wid].visible = true; u.held[wid].rotation.x = 1.35; }
+      u.torso.rotation.x = 0.06;
+    } else {
+      u.armL.rotation.x = -sw * 0.8; u.armR.rotation.x = sw * 0.8;
+      if (wid === 1 && u.held[1]) { u.held[1].visible = true; u.held[1].rotation.x = -sw * 0.8; }
+      if (moving) u.torso.rotation.x = 0.12;
+    }
+  }
+}
+
+// ---------- Vehicles ----------
 function makeVehicleMesh(type) {
   const g = new THREE.Group();
-  const wheelMat = new THREE.MeshLambertMaterial({ color: 0x181c20 });
-  const glassMat = new THREE.MeshLambertMaterial({ color: 0x7bc2e8 });
+  const glass = lam(0x6fb3d6);
+  const dark = lam(0x1b1e22);
+  const metal = lam(0x6d747c);
+  const wheels = [];
 
   if (type === "humvee") {
-    const body = new THREE.Mesh(new THREE.BoxGeometry(2.5, 1.1, 4.8), new THREE.MeshLambertMaterial({ color: 0x556b3b }));
-    body.position.y = 0.9; g.add(body);
-    const cab = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.85, 2.2), new THREE.MeshLambertMaterial({ color: 0x475a31 }));
-    cab.position.set(0, 1.75, -0.2); g.add(cab);
-    const wind = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.52, 0.12), glassMat);
-    wind.position.set(0, 1.78, -1.32); g.add(wind);
-    const wheelGeo = new THREE.CylinderGeometry(0.52, 0.52, 0.42, 10);
-    wheelGeo.rotateZ(Math.PI / 2);
-    [[-1.3, 0.52, -1.55], [1.3, 0.52, -1.55], [-1.3, 0.52, 1.55], [1.3, 0.52, 1.55]].forEach(([x, y, z]) => {
-      const w = new THREE.Mesh(wheelGeo, wheelMat); w.position.set(x, y, z); g.add(w);
+    const olive = lam(0x5b6b3c), oliveDark = lam(0x46542e), oliveLight = lam(0x6d7d49);
+    box3(2.3, 0.3, 4.9, dark, 0, 0.62, 0, g);                 // chassis
+    box3(2.45, 0.85, 4.7, olive, 0, 1.1, 0.05, g);            // hull
+    box3(2.3, 0.55, 1.5, oliveLight, 0, 1.25, -1.75, g);      // hood
+    box3(1.4, 0.05, 0.9, oliveDark, 0, 1.54, -1.8, g);        // hood vent
+    box3(2.5, 0.18, 0.25, metal, 0, 0.78, -2.45, g);          // front bumper
+    box3(2.5, 0.18, 0.22, metal, 0, 0.78, 2.42, g);           // rear bumper
+    box3(2.25, 0.95, 2.5, olive, 0, 1.95, -0.05, g);          // cabin
+    const roof = box3(2.35, 0.1, 2.6, oliveDark, 0, 2.47, -0.05, g);
+    // windshield (slanted) + side windows
+    const ws = box3(2.05, 0.62, 0.06, glass, 0, 2.0, -1.33, g);
+    ws.rotation.x = -0.18;
+    box3(0.06, 0.5, 0.95, glass, -1.14, 2.02, -0.45, g);
+    box3(0.06, 0.5, 0.95, glass, 1.14, 2.02, -0.45, g);
+    box3(0.06, 0.5, 0.8, glass, -1.14, 2.02, 0.7, g);
+    box3(0.06, 0.5, 0.8, glass, 1.14, 2.02, 0.7, g);
+    box3(1.6, 0.45, 0.06, glass, 0, 2.02, 1.22, g);
+    // doors seams + handles
+    [-1.235, 1.235].forEach((x) => {
+      box3(0.02, 0.8, 0.03, oliveDark, x, 1.35, -1.0, g);
+      box3(0.02, 0.8, 0.03, oliveDark, x, 1.35, 0.25, g);
+      box3(0.04, 0.05, 0.18, dark, x * 1.01, 1.6, -0.8, g);
     });
-    // Mounted MG Turret
+    // headlights, tail lights, grille
+    box3(0.36, 0.22, 0.06, basic(0xfff1b8), -0.85, 1.25, -2.51, g);
+    box3(0.36, 0.22, 0.06, basic(0xfff1b8), 0.85, 1.25, -2.51, g);
+    box3(0.7, 0.3, 0.05, dark, 0, 1.2, -2.51, g);
+    box3(0.25, 0.16, 0.05, basic(0xd42a2a), -0.95, 1.2, 2.41, g);
+    box3(0.25, 0.16, 0.05, basic(0xd42a2a), 0.95, 1.2, 2.41, g);
+    // mirrors + antenna
+    box3(0.22, 0.16, 0.05, dark, -1.35, 2.05, -1.2, g);
+    box3(0.22, 0.16, 0.05, dark, 1.35, 2.05, -1.2, g);
+    cyl(0.015, 0.015, 1.6, 4, dark, 1.1, 3.2, 1.1, g);
+    // spare wheel on back
+    const spare = makeWheel(0.5, 0.25, 0x6d747c);
+    spare.rotation.y = Math.PI / 2;
+    spare.position.set(0.45, 1.45, 2.5);
+    g.add(spare);
+    // wheels + fenders
+    [[-1.22, -1.55], [1.22, -1.55], [-1.22, 1.55], [1.22, 1.55]].forEach(([x, z]) => {
+      const w = makeWheel(0.55, 0.42, 0x7d858d);
+      w.position.set(x, 0.55, z);
+      g.add(w); wheels.push(w);
+      box3(0.5, 0.12, 1.35, oliveDark, x * 1.02, 1.2, z, g);
+    });
+    // Mounted MG turret with gun shield
     const turret = new THREE.Group();
-    turret.position.set(0, 2.28, -0.1);
-    const tBase = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.52, 0.24, 8), new THREE.MeshLambertMaterial({ color: 0x2c3326 }));
-    turret.add(tBase);
-    const tBarrel = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.18, 1.65), new THREE.MeshLambertMaterial({ color: 0x1d2024 }));
-    tBarrel.position.set(0, 0.18, -0.75); turret.add(tBarrel);
+    turret.position.set(0, 2.52, -0.05);
+    cyl(0.5, 0.56, 0.18, 10, oliveDark, 0, 0.09, 0, turret);
+    cyl(0.08, 0.08, 0.5, 6, dark, 0, 0.4, 0.05, turret);
+    box3(0.16, 0.16, 0.7, dark, 0, 0.68, -0.1, turret);
+    const tb = cyl(0.035, 0.035, 1.2, 8, lam(0x111417), 0, 0.68, -0.95, turret);
+    tb.rotation.x = Math.PI / 2;
+    box3(1.0, 0.55, 0.05, oliveDark, 0, 0.72, -0.5, turret);
+    box3(0.12, 0.2, 0.25, lam(0x4b5336), -0.14, 0.6, 0.0, turret);
     g.add(turret);
     g.userData.turret = turret;
   } else if (type === "motorcycle") {
-    const frame = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.55, 2.0), new THREE.MeshLambertMaterial({ color: 0xd93838 }));
-    frame.position.y = 0.68; g.add(frame);
-    const wheelGeo = new THREE.CylinderGeometry(0.42, 0.42, 0.22, 10); wheelGeo.rotateZ(Math.PI / 2);
-    const w1 = new THREE.Mesh(wheelGeo, wheelMat); w1.position.set(0, 0.42, -0.82); g.add(w1);
-    const w2 = new THREE.Mesh(wheelGeo, wheelMat); w2.position.set(0, 0.42, 0.82); g.add(w2);
-    const bar = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.1, 0.1), wheelMat); bar.position.set(0, 1.05, -0.62); g.add(bar);
+    const red = lam(0xc9302c), redDark = lam(0x8c1f1d), chrome = lam(0xc9d0d6);
+    box3(0.34, 0.3, 1.25, red, 0, 0.78, 0.05, g);              // frame/tank
+    const tank = new THREE.Mesh(new THREE.SphereGeometry(0.3, 8, 6), red);
+    tank.scale.set(0.75, 0.6, 1.25); tank.position.set(0, 0.98, -0.25); g.add(tank);
+    box3(0.36, 0.14, 0.6, dark, 0, 0.98, 0.45, g);             // seat
+    box3(0.3, 0.3, 0.35, redDark, 0, 0.8, 0.85, g);            // tail
+    box3(0.26, 0.26, 0.4, metal, 0.2, 0.55, 0.2, g);           // engine
+    const exhaust = cyl(0.05, 0.06, 0.9, 6, chrome, 0.24, 0.5, 0.35, g);
+    exhaust.rotation.x = Math.PI / 2;
+    // forks
+    [-0.12, 0.12].forEach((x) => {
+      const fk = cyl(0.03, 0.03, 0.95, 6, chrome, x, 0.85, -0.78, g);
+      fk.rotation.x = -0.3;
+    });
+    box3(0.95, 0.06, 0.06, dark, 0, 1.3, -0.62, g);            // handlebars
+    box3(0.1, 0.08, 0.1, dark, -0.5, 1.3, -0.62, g);
+    box3(0.1, 0.08, 0.1, dark, 0.5, 1.3, -0.62, g);
+    const hl = cyl(0.14, 0.12, 0.12, 8, basic(0xfff1b8), 0, 1.12, -0.95, g);
+    hl.rotation.x = Math.PI / 2;
+    box3(0.16, 0.08, 0.04, basic(0xd42a2a), 0, 0.86, 1.04, g);
+    const fender = box3(0.26, 0.06, 0.7, red, 0, 0.86, -0.85, g);
+    fender.rotation.x = 0.1;
+    [[0, -0.95], [0, 0.9]].forEach(([x, z]) => {
+      const w = makeWheel(0.44, 0.18, 0xb0b6bc);
+      w.position.set(x, 0.44, z);
+      g.add(w); wheels.push(w);
+    });
   } else if (type === "atv") {
-    const frame = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.65, 2.15), new THREE.MeshLambertMaterial({ color: 0xe3a829 }));
-    frame.position.y = 0.72; g.add(frame);
-    const wheelGeo = new THREE.CylinderGeometry(0.42, 0.42, 0.36, 10); wheelGeo.rotateZ(Math.PI / 2);
-    [[-0.74, 0.42, -0.78], [0.74, 0.42, -0.78], [-0.74, 0.42, 0.78], [0.74, 0.42, 0.78]].forEach(([x, y, z]) => {
-      const w = new THREE.Mesh(wheelGeo, wheelMat); w.position.set(x, y, z); g.add(w);
+    const yellow = lam(0xe0a526), yDark = lam(0xa8781a);
+    box3(1.0, 0.42, 1.9, yellow, 0, 0.78, 0, g);
+    box3(0.9, 0.3, 0.7, yellow, 0, 1.05, -0.55, g);            // front cowl
+    box3(0.62, 0.16, 0.75, dark, 0, 1.02, 0.3, g);             // seat
+    box3(1.3, 0.08, 0.55, yDark, 0, 1.02, -1.0, g);            // front rack
+    box3(1.3, 0.08, 0.5, yDark, 0, 1.02, 1.0, g);              // rear rack
+    box3(1.05, 0.06, 0.06, dark, 0, 1.32, -0.45, g);           // bars
+    box3(0.2, 0.12, 0.06, basic(0xfff1b8), -0.28, 1.12, -0.92, g);
+    box3(0.2, 0.12, 0.06, basic(0xfff1b8), 0.28, 1.12, -0.92, g);
+    box3(0.3, 0.08, 0.04, basic(0xd42a2a), 0, 0.95, 1.22, g);
+    box3(0.5, 0.3, 0.5, metal, 0, 0.55, 0.0, g);
+    [[-0.78, -0.78], [0.78, -0.78], [-0.78, 0.78], [0.78, 0.78]].forEach(([x, z]) => {
+      const w = makeWheel(0.44, 0.4, 0x8d949c);
+      w.position.set(x, 0.44, z);
+      g.add(w); wheels.push(w);
+      box3(0.5, 0.08, 1.05, yDark, x, 0.95, z, g);             // fenders
     });
   } else {
     // Hover bike
-    const hull = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.42, 2.45), new THREE.MeshLambertMaterial({ color: 0x25384d }));
-    hull.position.y = 0.35; g.add(hull);
-    const glowMat = new THREE.MeshBasicMaterial({ color: 0x3ef2ff });
-    const g1 = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.4, 0.16, 8), glowMat); g1.position.set(0, 0.05, -0.85); g.add(g1);
-    const g2 = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.4, 0.16, 8), glowMat); g2.position.set(0, 0.05, 0.85); g.add(g2);
+    const hull = lam(0x2b4258), hullLight = lam(0x3d5a75), accent = lam(0xe0762a);
+    const body = box3(0.8, 0.36, 2.3, hull, 0, 0.42, 0, g);
+    const nose = new THREE.Mesh(new THREE.ConeGeometry(0.4, 0.9, 6), hullLight);
+    nose.rotation.x = -Math.PI / 2;
+    nose.scale.set(1, 1, 0.55);
+    nose.position.set(0, 0.42, -1.5);
+    g.add(nose);
+    box3(0.5, 0.12, 0.7, dark, 0, 0.66, 0.25, g);              // seat
+    box3(0.42, 0.3, 0.08, glass, 0, 0.78, -0.45, g);           // windscreen
+    box3(0.84, 0.06, 1.2, accent, 0, 0.5, 0.1, g);             // accent stripe
+    box3(0.9, 0.05, 0.05, dark, 0, 0.85, -0.3, g);             // bars
+    // side fins
+    [-1, 1].forEach((s) => {
+      const fin = box3(0.5, 0.05, 0.7, hullLight, s * 0.6, 0.45, 0.6, g);
+      fin.rotation.z = s * 0.25;
+    });
+    const glowMat = basic(0x3ef2ff, { transparent: true, opacity: 0.9 });
+    [[0, -0.8], [0, 0.85]].forEach(([x, z]) => {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.34, 0.07, 6, 14), glowMat);
+      ring.rotation.x = Math.PI / 2;
+      ring.position.set(x, 0.12, z);
+      g.add(ring);
+      cyl(0.26, 0.32, 0.14, 10, hull, x, 0.2, z, g);
+    });
+    const under = new THREE.Mesh(new THREE.CircleGeometry(0.5, 12), basic(0x3ef2ff, { transparent: true, opacity: 0.25 }));
+    under.rotation.x = -Math.PI / 2;
+    under.position.y = -0.02;
+    under.scale.set(1, 2.2, 1);
+    g.add(under);
+    box3(0.3, 0.08, 0.04, basic(0xd42a2a), 0, 0.45, 1.17, g);
   }
+  g.userData.wheels = wheels;
+  g.userData.lastX = 0; g.userData.lastZ = 0;
   return g;
 }
 
 function makeHeliMesh(team) {
   const g = new THREE.Group();
-  const body = new THREE.Mesh(new THREE.BoxGeometry(3.2, 2.4, 7.6), new THREE.MeshLambertMaterial({ color: TEAM_COLORS[team] }));
-  g.add(body);
-  const tail = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.9, 6.2), new THREE.MeshLambertMaterial({ color: 0x2c3440 }));
-  tail.position.set(0, 0.3, 6.2); g.add(tail);
-  const rotor = new THREE.Mesh(new THREE.BoxGeometry(11.5, 0.12, 0.45), new THREE.MeshLambertMaterial({ color: 0x11151b }));
-  rotor.position.set(0, 1.55, 0); g.add(rotor);
+  const body = lam(TEAM_COLORS[team]);
+  const dark = lam(0x232a33);
+  const glass = lam(0x7fc4e6);
+  const fus = new THREE.Mesh(new THREE.SphereGeometry(1.7, 10, 8), body);
+  fus.scale.set(1.0, 0.85, 2.1);
+  g.add(fus);
+  const nose = new THREE.Mesh(new THREE.SphereGeometry(1.25, 10, 8), glass);
+  nose.scale.set(0.95, 0.75, 1.0);
+  nose.position.set(0, 0.05, -2.2);
+  g.add(nose);
+  const tail = cyl(0.28, 0.55, 5.2, 8, body, 0, 0.35, 4.6, g);
+  tail.rotation.x = Math.PI / 2;
+  const fin = box3(0.12, 1.6, 0.9, body, 0, 1.1, 6.9, g);
+  box3(2.2, 0.1, 0.6, body, 0, 0.6, 6.6, g);                 // tail plane
+  // tail rotor
+  const tailRotor = new THREE.Group();
+  tailRotor.position.set(0.25, 1.2, 7.0);
+  box3(0.06, 1.8, 0.16, dark, 0, 0, 0, tailRotor);
+  g.add(tailRotor);
+  // skids
+  [-1.1, 1.1].forEach((x) => {
+    const sk = cyl(0.07, 0.07, 4.6, 6, dark, x, -1.75, -0.2, g);
+    sk.rotation.x = Math.PI / 2;
+    box3(0.08, 0.6, 0.08, dark, x * 0.8, -1.45, -1.2, g);
+    box3(0.08, 0.6, 0.08, dark, x * 0.8, -1.45, 1.0, g);
+  });
+  // side doors open + windows
+  box3(0.05, 0.9, 1.6, dark, -1.62, -0.1, 0.2, g);
+  box3(0.05, 0.9, 1.6, dark, 1.62, -0.1, 0.2, g);
+  // main rotor
+  cyl(0.18, 0.22, 0.6, 8, dark, 0, 1.7, 0, g);
+  const rotor = new THREE.Group();
+  rotor.position.set(0, 2.05, 0);
+  box3(12.5, 0.08, 0.42, dark, 0, 0, 0, rotor);
+  box3(0.42, 0.08, 12.5, dark, 0, 0, 0, rotor);
+  cyl(0.3, 0.3, 0.2, 8, lam(0x555d66), 0, 0, 0, rotor);
+  g.add(rotor);
+  box3(0.3, 0.12, 0.12, basic(0xff3b3b), 0, 0.2, 7.3, g);
   g.userData.rotor = rotor;
+  g.userData.tailRotor = tailRotor;
   return g;
 }
 
 function makeLootMesh(it) {
+  const g = new THREE.Group();
   let color = 0xffd447;
   if (it.kind === "armor") color = 0x3aa8ff;
   else if (it.kind === "medkit") color = 0x45e67b;
@@ -2338,15 +2983,47 @@ function makeLootMesh(it) {
   else if (it.weaponId === 3) color = 0xff9a2e;
   else if (it.weaponId === 4) color = 0xff4646;
 
-  const g = new THREE.Group();
-  const box = new THREE.Mesh(
-    new THREE.BoxGeometry(0.72, 0.52, 0.72),
-    new THREE.MeshLambertMaterial({ color })
-  );
-  g.add(box);
+  // crate base with colored lid band
+  box3(0.9, 0.22, 0.9, lam(0x3b3328), 0, -0.32, 0, g);
+  box3(0.94, 0.06, 0.94, lam(color), 0, -0.2, 0, g);
+
+  const item = new THREE.Group();
+  item.position.y = 0.25;
+  if (it.kind === "armor") {
+    box3(0.55, 0.62, 0.26, lam(0x2d6fb8), 0, 0, 0, item);
+    box3(0.62, 0.16, 0.3, lam(0x3aa8ff), 0, 0.26, 0, item);
+    box3(0.2, 0.22, 0.04, lam(0xbfe3ff), 0, 0.02, -0.15, item);
+  } else if (it.kind === "medkit") {
+    box3(0.62, 0.42, 0.36, lam(0xf2f4f2), 0, 0, 0, item);
+    box3(0.34, 0.1, 0.02, lam(0xe0332f), 0, 0, -0.19, item);
+    box3(0.1, 0.32, 0.02, lam(0xe0332f), 0, 0, -0.19, item);
+    box3(0.2, 0.06, 0.08, lam(0x555d66), 0, 0.24, 0, item);
+  } else if (it.weaponId === 1) {
+    const haft = cyl(0.03, 0.035, 0.95, 6, lam(0x8a5a32), 0, 0, 0, item);
+    haft.rotation.z = Math.PI / 2;
+    box3(0.06, 0.3, 0.24, lam(0xc2ccd5), 0.36, 0.08, 0, item);
+  } else if (it.weaponId === 2) {
+    box3(0.1, 0.12, 0.4, lam(0x2c333c), 0, 0.04, 0, item);
+    const grip = box3(0.09, 0.2, 0.1, lam(0x1c2127), 0, -0.1, 0.12, item);
+    grip.rotation.x = -0.25;
+  } else if (it.weaponId === 3) {
+    box3(0.1, 0.13, 0.75, lam(0x2a3138), 0, 0.02, -0.05, item);
+    box3(0.09, 0.14, 0.26, lam(0x5a4632), 0, 0, 0.4, item);
+    box3(0.07, 0.22, 0.1, lam(0x1d2228), 0, -0.14, -0.05, item);
+  } else if (it.weaponId === 4) {
+    const tube = cyl(0.1, 0.1, 1.05, 8, lam(0x4d6438), 0, 0, 0, item);
+    tube.rotation.x = Math.PI / 2;
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.16, 7), lam(0xb5432f));
+    tip.rotation.x = -Math.PI / 2;
+    tip.position.z = -0.6;
+    item.add(tip);
+  }
+  g.add(item);
+  g.userData.item = item;
+
   const beacon = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.08, 0.08, 4.0, 6),
-    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.35 })
+    new THREE.CylinderGeometry(0.07, 0.12, 4.2, 6, 1, true),
+    basic(color, { transparent: true, opacity: 0.28, side: THREE.DoubleSide, depthWrite: false })
   );
   beacon.position.y = 2.0;
   g.add(beacon);
@@ -2354,69 +3031,153 @@ function makeLootMesh(it) {
   return g;
 }
 
+// Small deterministic visual hash for terrain color variation (render only)
+function visNoise(x, z) {
+  const s = Math.sin(x * 12.9898 + z * 78.233) * 43758.5453;
+  return s - Math.floor(s);
+}
+
+function makeBuilding(b) {
+  const g = new THREE.Group();
+  const walls = [0xc9a27e, 0xa9b3bf, 0xb8705c, 0x8fa486, 0xb39a80];
+  const wall = lam(walls[b.colorIdx]);
+  const trim = lam(0xefe6d2);
+  const roofMat = lam([0x6b3a2e, 0x3f4854, 0x5a4636][b.colorIdx % 3]);
+  const base = b.y - 0.4;
+  box3(b.w, b.h, b.d, wall, 0, b.h * 0.5, 0, g);
+  box3(b.w + 0.2, 0.35, b.d + 0.2, lam(0x7d756a), 0, 0.17, 0, g);   // foundation
+  // hipped roof: 4-sided pyramid, stretched to the building footprint
+  const roofH = Math.min(2.6, Math.min(b.w, b.d) * 0.36);
+  const roof = new THREE.Mesh(new THREE.ConeGeometry(1, 1, 4, 1), roofMat);
+  roof.rotation.y = Math.PI / 4;
+  roof.scale.set((b.w + 0.9) / Math.SQRT2, roofH, (b.d + 0.9) / Math.SQRT2);
+  roof.position.set(0, b.h + roofH * 0.5 - 0.05, 0);
+  g.add(roof);
+  box3(b.w + 0.7, 0.16, b.d + 0.7, roofMat, 0, b.h + 0.02, 0, g); // eaves band
+  // chimney
+  box3(0.5, 1.3, 0.5, lam(0x8a5a4a), b.w * 0.22, b.h + roofH * 0.45, b.d * 0.15, g);
+  // door on front
+  box3(0.95, 1.9, 0.08, lam(0x4a3424), 0, 0.95, -b.d * 0.5 - 0.03, g);
+  box3(1.15, 0.12, 0.12, trim, 0, 1.96, -b.d * 0.5 - 0.04, g);
+  box3(0.08, 0.08, 0.06, lam(0xd8c27a), 0.32, 0.95, -b.d * 0.5 - 0.08, g);
+  // windows on all sides
+  const winMat = lam(0x9fd4ee);
+  const frame = trim;
+  const rows = b.h > 6.2 ? 2 : 1;
+  for (let r = 0; r < rows; r++) {
+    const wy = 2.0 + r * 2.2;
+    if (wy > b.h - 0.6) continue;
+    [-1, 1].forEach((s) => {
+      const wx = s * b.w * 0.28;
+      box3(1.05, 1.05, 0.06, frame, wx, wy, -b.d * 0.5 - 0.02, g);
+      box3(0.85, 0.85, 0.08, winMat, wx, wy, -b.d * 0.5 - 0.03, g);
+      box3(1.05, 1.05, 0.06, frame, wx, wy, b.d * 0.5 + 0.02, g);
+      box3(0.85, 0.85, 0.08, winMat, wx, wy, b.d * 0.5 + 0.03, g);
+    });
+    const nz = Math.max(1, Math.floor(b.d / 3));
+    for (let k = 0; k < nz; k++) {
+      const wz = -b.d * 0.5 + (k + 0.5) * (b.d / nz);
+      [-1, 1].forEach((s) => {
+        box3(0.06, 1.05, 1.05, frame, s * (b.w * 0.5 + 0.02), wy, wz, g);
+        box3(0.08, 0.85, 0.85, winMat, s * (b.w * 0.5 + 0.03), wy, wz, g);
+      });
+    }
+  }
+  g.position.set(b.x, base, b.z);
+  return g;
+}
+
 function buildWorldMeshes(sim) {
   clearWorld();
   const st = sim.state;
   const size = CONFIG.MAP_SIZE;
-  const segs = 96;
+  const segs = 128;
   const tGeo = new THREE.PlaneGeometry(size, size, segs, segs);
   tGeo.rotateX(-Math.PI / 2);
   const pos = tGeo.attributes.position;
   const colors = new Float32Array(pos.count * 3);
   const col = new THREE.Color();
+  const c2 = new THREE.Color();
 
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
     const z = pos.getZ(i);
     const h = st.terrainHeight(x, z);
     pos.setY(i, h);
-    if (h < CONFIG.CREEK_WATER_LEVEL - 0.1) col.setHex(0x6e644b);       // creek bed
-    else if (h < CONFIG.CREEK_WATER_LEVEL + 1.4) col.setHex(0xb8a67d);  // sandy bank
-    else if (h < 1.5) col.setHex(0x6b6f6a);                             // rocky ravine wall
-    else if (h > 9.0) col.setHex(0x7c8f58);                             // highland ridge
-    else col.setHex(0x4f7d42);                                          // grassy plains
-    colors[i * 3] = col.r; colors[i * 3 + 1] = col.g; colors[i * 3 + 2] = col.b;
+    const kind = st.waterDepthKind(x, z);
+    const n = visNoise(Math.round(x * 2), Math.round(z * 2));
+    if (kind === 2) col.setHex(0x4d5a4a);                                   // deep creek bed (dark silt)
+    else if (kind === 1) col.setHex(0xa89870);                              // shallow ford bed (pebbles)
+    else if (h < CONFIG.CREEK_WATER_LEVEL + 1.2) col.setHex(0xc9b585);      // sandy bank
+    else if (h < CONFIG.CREEK_WATER_LEVEL + 5.0 && Math.abs(z - st.ravineCenterZ(x)) < CONFIG.RAVINE_HALF_WIDTH + 6) col.setHex(0x7d7a68); // rocky ravine wall
+    else if (h > 9.0) col.setHex(0x87945f);                                 // highland ridge
+    else {
+      col.setHex(0x4f7d42);                                                 // grassy plains
+      c2.setHex(n > 0.66 ? 0x5d8a45 : n < 0.33 ? 0x476f3a : 0x547f40);
+      col.lerp(c2, 0.6);
+    }
+    const v = 0.94 + n * 0.12;
+    colors[i * 3] = col.r * v; colors[i * 3 + 1] = col.g * v; colors[i * 3 + 2] = col.b * v;
   }
   tGeo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
   tGeo.computeVertexNormals();
   const terrain = new THREE.Mesh(tGeo, new THREE.MeshLambertMaterial({ vertexColors: true }));
   worldGroup.add(terrain);
 
-  // Creek water plane
+  // Creek water surface: subdivided + vertex-colored so shallow fords (light turquoise,
+  // see-through) read differently from deep channels (deep blue, more opaque).
+  const wGeo = new THREE.PlaneGeometry(size, size, segs, segs);
+  wGeo.rotateX(-Math.PI / 2);
+  const wp = wGeo.attributes.position;
+  const wcols = new Float32Array(wp.count * 4);
+  const shallowCol = new THREE.Color(0x5fd3d0);
+  const deepCol = new THREE.Color(0x124f8c);
+  for (let i = 0; i < wp.count; i++) {
+    const x = wp.getX(i), z = wp.getZ(i);
+    const depth = CONFIG.CREEK_WATER_LEVEL - st.terrainHeight(x, z);
+    const t = Math.max(0, Math.min(1, depth / (CONFIG.DEEP_WATER_DEPTH * 2.2)));
+    col.copy(shallowCol).lerp(deepCol, t);
+    wcols[i * 4] = col.r; wcols[i * 4 + 1] = col.g; wcols[i * 4 + 2] = col.b;
+    wcols[i * 4 + 3] = depth <= 0 ? 0.0 : 0.5 + t * 0.38;
+  }
+  wGeo.setAttribute("color", new THREE.BufferAttribute(wcols, 4));
   const water = new THREE.Mesh(
-    new THREE.PlaneGeometry(size, size),
-    new THREE.MeshLambertMaterial({ color: 0x268bd2, transparent: true, opacity: 0.72 })
+    wGeo,
+    new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, opacity: 1, depthWrite: false })
   );
-  water.rotation.x = -Math.PI / 2;
   water.position.y = CONFIG.CREEK_WATER_LEVEL;
+  water.renderOrder = 1;
   worldGroup.add(water);
 
   // Buildings
-  const bPalette = [0xb98d68, 0x8f9aa8, 0xa86452, 0x7a8f74, 0x9b8673];
-  const roofMat = new THREE.MeshLambertMaterial({ color: 0x3b4450 });
-  for (let i = 0; i < st.buildings.length; i++) {
-    const b = st.buildings[i];
-    const m = new THREE.Mesh(
-      new THREE.BoxGeometry(b.w, b.h, b.d),
-      new THREE.MeshLambertMaterial({ color: bPalette[b.colorIdx] })
-    );
-    m.position.set(b.x, b.y + b.h * 0.5 - 0.4, b.z);
-    worldGroup.add(m);
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.5, 0.55, b.d + 0.5), roofMat);
-    roof.position.set(b.x, b.y + b.h - 0.15, b.z);
-    worldGroup.add(roof);
-  }
+  for (let i = 0; i < st.buildings.length; i++) worldGroup.add(makeBuilding(st.buildings[i]));
 
-  // Trees
-  const trunkMat = new THREE.MeshLambertMaterial({ color: 0x5c3e26 });
-  const leafMat = new THREE.MeshLambertMaterial({ color: 0x26592d });
+  // Trees: pines with layered crowns, plus some round broadleaf trees
+  const trunkMat = lam(0x5c3e26);
+  const leafMats = [lam(0x26592d), lam(0x2f6a33), lam(0x1f4d2a)];
+  const broadMat = lam(0x4b7a32);
   for (let i = 0; i < st.trees.length; i++) {
     const tr = st.trees[i];
     const g = new THREE.Group();
-    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(tr.r * 0.32, tr.r * 0.48, tr.h * 0.45, 6), trunkMat);
-    trunk.position.y = tr.h * 0.22; g.add(trunk);
-    const crown = new THREE.Mesh(new THREE.ConeGeometry(tr.r * 2.5, tr.h * 0.72, 7), leafMat);
-    crown.position.y = tr.h * 0.68; g.add(crown);
+    const broad = (i % 4) === 3;
+    const trunk = cyl(tr.r * 0.28, tr.r * 0.5, tr.h * (broad ? 0.5 : 0.4), 6, trunkMat, 0, tr.h * (broad ? 0.25 : 0.2), 0, g);
+    if (broad) {
+      const crown = new THREE.Mesh(new THREE.IcosahedronGeometry(tr.r * 2.6, 0), broadMat);
+      crown.position.y = tr.h * 0.66;
+      crown.scale.set(1, 0.85, 1);
+      g.add(crown);
+      const crown2 = new THREE.Mesh(new THREE.IcosahedronGeometry(tr.r * 1.7, 0), leafMats[1]);
+      crown2.position.set(tr.r * 1.2, tr.h * 0.55, tr.r * 0.6);
+      g.add(crown2);
+    } else {
+      const lm = leafMats[i % 3];
+      for (let k = 0; k < 3; k++) {
+        const cone = new THREE.Mesh(new THREE.ConeGeometry(tr.r * (2.7 - k * 0.6), tr.h * 0.36, 7), lm);
+        cone.position.y = tr.h * (0.42 + k * 0.2);
+        cone.rotation.y = k * 0.5;
+        g.add(cone);
+      }
+    }
     g.position.set(tr.x, tr.y - 0.2, tr.z);
     worldGroup.add(g);
   }
@@ -2445,8 +3206,8 @@ function buildWorldMeshes(sim) {
 
   // Combatants
   for (let i = 0; i < st.combatants.length; i++) {
-    const sm = makeSoldierMesh(st.combatants[i].team);
-    if (i === 0) sm.visible = false; // human is first-person
+    const sm = makeSoldierMesh(st.combatants[i].team, i);
+    if (i === 0) sm.visible = false; // human is first-person on foot
     worldGroup.add(sm);
     soldierMeshes.push(sm);
   }
@@ -2481,7 +3242,6 @@ function currentInputInt() {
 
   if (mouseDown || touchFire) mask |= INPUT_BITS.FIRE;
   if (keys.has("Space") || touchJump) mask |= INPUT_BITS.JUMP;
-  if (keys.has("ShiftLeft") || keys.has("ShiftRight")) mask |= INPUT_BITS.SPRINT;
   if (keys.has("KeyE") || keys.has("KeyF") || touchUse) mask |= INPUT_BITS.INTERACT;
   if (keys.has("KeyC") || keys.has("KeyQ") || keys.has("Tab") || touchSwap) mask |= INPUT_BITS.SEAT;
   if (keys.has("Digit1")) mask |= INPUT_BITS.SLOT1;
@@ -2552,7 +3312,7 @@ async function startMatch() {
   endOverlay.classList.remove("show");
   hudEl.classList.add("active");
   if (touchActive) controlsEl.classList.add("show");
-  showToast("Press SPACE to jump from the chopper!");
+  showToast("Your squad jumps first — you drop right after them. Steer to follow!");
   if (!touchActive && renderer.domElement.requestPointerLock) {
     try { renderer.domElement.requestPointerLock(); } catch {}
   }
@@ -2843,33 +3603,100 @@ function processSimEvents() {
 }
 
 // ---- Sync 3D Scene & HUD ----
+// Third-person chase camera state (render-only; never read by the sim)
+const chasePos = new THREE.Vector3();
+let chaseActive = false;
+const _aimDir = new THREE.Vector3();
+const _lookTarget = new THREE.Vector3();
+
+function findVeh(st, id) {
+  for (let i = 0; i < st.vehicles.length; i++) if (st.vehicles[i].id === id) return st.vehicles[i];
+  return null;
+}
+
+// Place the camera behind/above an anchor, pulling it in if terrain is in the way.
+function chaseCamera(st, ax, ay, az, yaw, pitch, back, up, side, dt, snap) {
+  const cp = Math.cos(pitch);
+  const bx = Math.sin(yaw), bz = Math.cos(yaw);          // backward direction
+  const rx = Math.cos(yaw), rz = -Math.sin(yaw);          // right direction
+  let dist = back * (0.55 + 0.45 * cp) + Math.max(0, Math.sin(pitch)) * back * 0.3;
+  let tx = ax + bx * dist + rx * side;
+  let tz = az + bz * dist + rz * side;
+  let ty = ay + up - Math.sin(pitch) * back * 0.55;
+  // keep above terrain along the line from anchor to camera
+  for (let k = 1; k <= 4; k++) {
+    const f = k / 4;
+    const sx = ax + (tx - ax) * f, sz = az + (tz - az) * f;
+    const th = Math.max(st.terrainHeight(sx, sz), CONFIG.CREEK_WATER_LEVEL) + 0.6;
+    const sy = ay + (ty - ay) * f;
+    if (sy < th) {
+      const lift = th - sy;
+      ty += lift;
+    }
+  }
+  if (!chaseActive || snap || reducedMotion) {
+    chasePos.set(tx, ty, tz);
+    chaseActive = true;
+  } else {
+    const kf = 1 - Math.exp(-dt * 7.5);
+    chasePos.x += (tx - chasePos.x) * kf;
+    chasePos.y += (ty - chasePos.y) * kf;
+    chasePos.z += (tz - chasePos.z) * kf;
+  }
+  const groundCam = Math.max(st.terrainHeight(chasePos.x, chasePos.z), CONFIG.CREEK_WATER_LEVEL) + 0.5;
+  if (chasePos.y < groundCam) chasePos.y = groundCam;
+  camera.position.copy(chasePos);
+  // Look along the aim ray so the crosshair stays true to where shots go
+  _aimDir.set(-Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp);
+  _lookTarget.set(ax + _aimDir.x * 60, ay + _aimDir.y * 60, az + _aimDir.z * 60);
+  camera.up.set(0, 1, 0);
+  camera.lookAt(_lookTarget);
+}
+
 function syncVisuals(dt) {
   const st = sim.state;
   const p = st.combatants[0];
+  const time = performance.now() * 0.001;
+  const inVehicle = p.vehId >= 0 && p.phase === "ground";
+  const pv = inVehicle ? findVeh(st, p.vehId) : null;
+  const driving = inVehicle && p.seatIdx === 0;
 
-  // Camera
+  // Camera: first-person on foot / in the chopper; third-person chase when driving;
+  // over-the-shoulder for Humvee gunner + passenger seats (aim stays aligned with shots).
   if (p.phase === "heli") {
     const h = st.helis[0];
     camera.position.set(h.x, h.y - 3.6, h.z);
+    camera.rotation.order = "YXZ";
+    camera.rotation.set(p.pitch, p.yaw, 0);
+    chaseActive = false;
+  } else if (inVehicle && pv) {
+    if (driving) {
+      const back = pv.type === "humvee" ? 9.0 : 6.4;
+      const up = pv.type === "humvee" ? 4.2 : 3.0;
+      chaseCamera(st, pv.x, pv.y + 1.2, pv.z, p.yaw, Math.min(p.pitch, 0.35), back, up, 0, dt, false);
+    } else {
+      chaseCamera(st, p.x, p.y + CONFIG.EYE_HEIGHT, p.z, p.yaw, p.pitch, 3.6, 0.9, 0.85, dt, false);
+    }
   } else {
     camera.position.set(p.x, p.y + CONFIG.EYE_HEIGHT, p.z);
+    camera.rotation.order = "YXZ";
+    camera.rotation.set(p.pitch, p.yaw, 0);
+    chaseActive = false;
   }
-  camera.rotation.order = "YXZ";
-  camera.rotation.set(p.pitch, p.yaw, 0);
 
-  // Viewmodel
+  // Viewmodel (first-person only)
   recoil = Math.max(0, recoil - dt * 0.9);
   const w = st.getEquippedWeapon(p);
-  const driving = p.vehId >= 0 && p.seatIdx === 0;
   vmModels.forEach((m) => m.visible = false);
-  if (p.phase === "ground") {
-    if (driving) vmWheel.visible = true;
-    else if (vmModels[w.id]) vmModels[w.id].visible = true;
-  }
+  if (p.phase === "ground" && !inVehicle && vmModels[w.id]) vmModels[w.id].visible = true;
   const speed = Math.hypot(p.vx, p.vz);
   const bob = (!reducedMotion && p.phase === "ground" && p.vehId < 0 && speed > 1)
     ? Math.sin(performance.now() * 0.011) * 0.018 : 0;
-  vmGroup.position.set(0.32, -0.28 + bob, -0.55 + recoil);
+  const punch = (w.melee && recoil > 0) ? recoil * 0.6 : 0;
+  vmGroup.position.set(0.3, -0.27 + bob - punch * 0.2, -0.55 + recoil - punch);
+  if (vmFist.userData.right) {
+    vmFist.userData.right.position.z = -0.08 - (w.id === 0 ? recoil * 1.6 : 0);
+  }
 
   // Helicopters
   for (let i = 0; i < st.helis.length; i++) {
@@ -2877,27 +3704,48 @@ function syncVisuals(dt) {
     hm.visible = h.active;
     hm.position.set(h.x, h.y, h.z);
     hm.rotation.y = h.yaw;
-    hm.userData.rotor.rotation.y += dt * 24;
+    if (!reducedMotion) {
+      hm.userData.rotor.rotation.y += dt * 24;
+      hm.userData.tailRotor.rotation.x += dt * 30;
+    }
   }
 
-  // Vehicles
+  // Vehicles (+ wheel spin)
   for (let i = 0; i < st.vehicles.length; i++) {
     const v = st.vehicles[i], vm = vehicleMeshes[i];
     vm.visible = v.alive;
+    const moved = Math.hypot(v.x - vm.userData.lastX, v.z - vm.userData.lastZ);
+    vm.userData.lastX = v.x; vm.userData.lastZ = v.z;
     vm.position.set(v.x, v.y, v.z);
     vm.rotation.y = v.yaw;
+    if (moved < 5 && vm.userData.wheels) {
+      const dir = v.speed < 0 ? -1 : 1;
+      for (const wh of vm.userData.wheels) wh.rotation.x -= dir * moved / 0.5;
+    }
     if (vm.userData.turret) {
       vm.userData.turret.rotation.y = v.turretYaw - v.yaw;
     }
   }
 
-  // Combatants
-  for (let i = 1; i < st.combatants.length; i++) {
+  // Combatants (including the local player when in third person)
+  for (let i = 0; i < st.combatants.length; i++) {
     const c = st.combatants[i], sm = soldierMeshes[i];
-    sm.visible = c.alive && c.phase !== "heli";
+    if (i === 0) sm.visible = c.alive && inVehicle;
+    else sm.visible = c.alive && c.phase !== "heli";
+    if (!sm.visible) continue;
     sm.position.set(c.x, c.y, c.z);
     sm.rotation.y = c.yaw;
+    // seated riders sit lower relative to their stored eye-based position
+    if (c.vehId >= 0) {
+      const vv = findVeh(st, c.vehId);
+      if (vv) {
+        sm.position.y = vv.y + (c.seatIdx === 1 && vv.type === "humvee" ? 1.55 : vv.type === "humvee" ? 0.55 : 0.35);
+        if (vv.type !== "humvee") sm.rotation.y = vv.yaw;
+      }
+    }
     sm.userData.chute.visible = c.phase === "chute";
+    if (sm.userData.chevron) sm.userData.chevron.visible = c.phase !== "chute";
+    animateSoldier(sm, c, dt, time);
   }
 
   // Loot (including dynamically dropped loot)
@@ -3013,7 +3861,7 @@ function syncVisuals(dt) {
   } else {
     vehHudEl.classList.remove("show");
     if (p.phase === "heli") {
-      promptEl.textContent = "[SPACE] JUMP FROM CHOPPER";
+      promptEl.textContent = "YOUR SQUAD JUMPS FIRST — YOU DROP RIGHT AFTER";
       promptEl.classList.add("show");
     } else if (p.phase === "ground") {
       let nearV = null;
