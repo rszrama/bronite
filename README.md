@@ -1,9 +1,19 @@
-# BroNite (v2)
+# BroNite (v3)
 
 An Intercade open-world first-person battle royale arcade game built as a single self-contained HTML file (`index.html`).
 
-**Version:** `2.0.0` (single `VERSION` constant inside `#intercade-sim`)  
+**Version:** `3.0.0` (single `VERSION` constant inside `#intercade-sim`)  
 **Play live:** https://rszrama.github.io/bronite/
+
+## What's new in v3
+- **Facing direction.** Character faces, noses, and vehicle headlights/hoods point along the direction of travel. Seated riders' legs and arms now reach forward toward the controls instead of pointing backward.
+- **Humvee occupants hidden.** The driver and passengers inside a Humvee are not drawn. Only the roof machine gunner is visible, and only while that seat is occupied.
+- **Slower safe zone.** `ZONE_SHRINK_TICKS` doubled from 9600 to 19200 (about 320 seconds instead of 160).
+- **Squads leave their starting towns.** Each enemy squad gets a seeded cohesion value between `SQUAD_COHESION_MIN` and `SQUAD_COHESION_MAX`. After a short loot window (`AI_LOOT_TICKS`), cohesive squads share one objective (another squad, another town, or the zone) and regroup if a member drifts past a leash that tightens with cohesion. Loose squads pick personal destinations and roam or loot more independently. Arriving at a goal immediately picks another, so nobody stands at spawn. Loot is kept outside building walls, and stuck AI sidesteps.
+- **Easier to hit enemies.** AI sideways movement is scaled by `AI_STRAFE_SPEED_FACTOR` (0.3). Strafe direction is held longer (`AI_STRAFE_MIN_TICKS` / `AI_STRAFE_RAND_TICKS`) so enemies do not jitter. Bullet hit volumes use `HIT_RADIUS` 1.0 and `HIT_HALF_HEIGHT` 1.05, swept along the shot.
+- **Towns and buildings stay out of water.** Town pads are lifted to at least `CREEK_WATER_LEVEL + TOWN_WATER_CLEARANCE`. A building whose footprint touches water is slid toward the town center, then searched outward onto dry ground.
+- **Faster shallow-water driving.** `shallowFactor`: Humvee 0.82, motorcycle 0.78, four-wheeler 0.85, hover bike 1.0.
+- **No shooting through hills.** AI (enemies and teammates, including vehicle gunners and passengers) only targets and fires when terrain line of sight is clear (`LOS_STEP`, `LOS_CLEARANCE`). Bullets and rockets from everyone collide with the heightfield. A shot that passes through a combatant and then reaches the ground in the same tick still counts as a hit.
 
 ## What's new in v2
 - **Third-person driving.** Driving any vehicle switches to a smooth chase camera behind and above it. Humvee gunner and passenger seats use an over-the-shoulder camera that stays aligned with your aim. On foot stays first-person. The camera is render-only and never feeds back into the sim.
@@ -52,10 +62,12 @@ Water knobs:
 - `DEEP_WATER_DEPTH` (0.9) — depth above which water counts as deep.
 - `FORD_SPACING` (105), `FORD_HALF_WIDTH` (15), `FORD_BED_DEPTH` (0.45) — ford placement and depth.
 - `SHALLOW_FOOT_FACTOR` (0.62), `DEEP_SWIM_FACTOR` (0.42) — on-foot speed multipliers in shallow / deep water.
-- Per vehicle: `shallowFactor` (speed in shallow water) and `deepWater` (`"block"` or `"cross"`).
+- Per vehicle: `shallowFactor` (speed in shallow water; v3: Humvee 0.82, motorcycle 0.78, four-wheeler 0.85, hover bike 1.0) and `deepWater` (`"block"` or `"cross"`).
 - `LOWLAND_FLOOR` — keeps low hills outside the ravine from turning into accidental lakes.
 
 Drop knobs: `SQUAD_DROP_TICK` (75), `PLAYER_DROP_DELAY` (50), `ENEMY_DROP_TICK` (60).
+
+v3 knobs: `ZONE_SHRINK_TICKS` (19200), `SQUAD_COHESION_MIN` (0.15), `SQUAD_COHESION_MAX` (0.95), `AI_LOOT_TICKS` (720), `AI_GOAL_TICKS` (900), `AI_STRAFE_SPEED_FACTOR` (0.3), `AI_STRAFE_MIN_TICKS` (70), `AI_STRAFE_RAND_TICKS` (70), `TOWN_WATER_CLEARANCE` (0.8), `LOS_STEP` (2.0), `LOS_CLEARANCE` (0.2), `HIT_RADIUS` (1.0), `HIT_HALF_HEIGHT` (1.05).
 
 Other knobs include `MAP_SIZE`, terrain amplitudes, shrinking zone (`ZONE_START_TICK`, `ZONE_SHRINK_TICKS`, `ZONE_DPS`), weapon stats, vehicle speeds/HP, AI sight/accuracy, and scoring.
 

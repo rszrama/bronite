@@ -547,7 +547,7 @@
 
 <!-- ==================== DETERMINISTIC SIMULATION BLOCK ==================== -->
 <script type="module" id="intercade-sim">
-export const VERSION = "2.0.0";
+export const VERSION = "3.0.0";
 export const TICK_RATE = 60;
 
 // Documented integer input bitmask (bits 0..13) + quantized look:
@@ -627,7 +627,7 @@ export const CONFIG = {
 
   // Shrinking combat zone (keeps matches punchy; set ZONE_DPS: 0 to disable)
   ZONE_START_TICK: 1200,   // 20s after match start
-  ZONE_SHRINK_TICKS: 9600, // 160s shrink
+  ZONE_SHRINK_TICKS: 19200, // 320s shrink (v3: about twice as slow as v2 160s)
   ZONE_MIN_RADIUS: 22,
   ZONE_DPS: 4,
 
@@ -651,9 +651,9 @@ export const CONFIG = {
   // Vehicles
   VEHICLES: {
     // shallowFactor: speed multiplier in shallow water. deepWater: "cross" or "block".
-    humvee:     { label: "HUMVEE",      seats: 5, maxSpeed: 24, revSpeed: 10, accel: 19, turnRate: 1.9, hp: 280, radius: 2.8, hover: false, hoverH: 0,   shallowFactor: 0.68, deepWater: "block" },
-    motorcycle: { label: "MOTORCYCLE",  seats: 1, maxSpeed: 34, revSpeed: 8,  accel: 28, turnRate: 2.9, hp: 95,  radius: 1.3, hover: false, hoverH: 0,   shallowFactor: 0.45, deepWater: "block" },
-    atv:        { label: "4-WHEELER",   seats: 1, maxSpeed: 27, revSpeed: 10, accel: 24, turnRate: 2.5, hp: 135, radius: 1.5, hover: false, hoverH: 0,   shallowFactor: 0.75, deepWater: "block" },
+    humvee:     { label: "HUMVEE",      seats: 5, maxSpeed: 24, revSpeed: 10, accel: 19, turnRate: 1.9, hp: 280, radius: 2.8, hover: false, hoverH: 0,   shallowFactor: 0.82, deepWater: "block" },
+    motorcycle: { label: "MOTORCYCLE",  seats: 1, maxSpeed: 34, revSpeed: 8,  accel: 28, turnRate: 2.9, hp: 95,  radius: 1.3, hover: false, hoverH: 0,   shallowFactor: 0.78, deepWater: "block" },
+    atv:        { label: "4-WHEELER",   seats: 1, maxSpeed: 27, revSpeed: 10, accel: 24, turnRate: 2.5, hp: 135, radius: 1.5, hover: false, hoverH: 0,   shallowFactor: 0.85, deepWater: "block" },
     hoverbike:  { label: "HOVER BIKE",  seats: 1, maxSpeed: 32, revSpeed: 12, accel: 27, turnRate: 2.7, hp: 115, radius: 1.5, hover: true,  hoverH: 1.5, shallowFactor: 1.0,  deepWater: "cross" }
   },
 
@@ -662,6 +662,19 @@ export const CONFIG = {
   AI_LOOT_RANGE: 52,
   AI_ALLY_FOLLOW_DIST: 13,
   AI_SPREAD: 0.072,
+  // v3 squad behavior and combat tuning
+  SQUAD_COHESION_MIN: 0.15,   // per-squad cohesion is seeded in [min, max]
+  SQUAD_COHESION_MAX: 0.95,
+  AI_LOOT_TICKS: 720,        // ~12s of looting the home town before a squad moves out
+  AI_GOAL_TICKS: 900,        // how often a squad / roamer picks a new destination
+  AI_STRAFE_SPEED_FACTOR: 0.3, // AI sideways movement speed relative to normal walking
+  AI_STRAFE_MIN_TICKS: 70,   // strafe direction holds at least this long (less jitter)
+  AI_STRAFE_RAND_TICKS: 70,
+  TOWN_WATER_CLEARANCE: 0.8, // town pads are kept at least this far above the water line
+  LOS_STEP: 2.0,             // meters between terrain samples when checking line of sight
+  LOS_CLEARANCE: 0.2,        // terrain must rise this far above the ray to block it
+  HIT_RADIUS: 1.0,          // horizontal hit radius around a humanoid, swept along the bullet path
+  HIT_HALF_HEIGHT: 1.05,     // vertical half-extent of the hit volume around the chest
 
   // Scoring
   KILL_PTS: 200,
@@ -836,6 +849,21 @@ export function createSim(seed) {
       if (h < CONFIG.LOWLAND_FLOOR) h = CONFIG.LOWLAND_FLOOR + (h - CONFIG.LOWLAND_FLOOR) * CONFIG.LOWLAND_SOFTNESS;
     }
 
+    // v3: towns never sit in water. Lift each town pad (and a short skirt) above the creek.
+    for (let i = 0; i < towns.length; i++) {
+      const t = towns[i];
+      const dx = x - t.x, dz = z - t.z;
+      const d = Math.sqrt(dx * dx + dz * dz);
+      const edge = t.r + 10;
+      if (d < edge) {
+        const floor = CONFIG.CREEK_WATER_LEVEL + CONFIG.TOWN_WATER_CLEARANCE;
+        if (h < floor) {
+          const f = d <= t.r ? 1 : 1 - (d - t.r) / 10;
+          h = h + (floor - h) * f;
+        }
+      }
+    }
+
     return h;
   }
 
@@ -921,8 +949,36 @@ export function createSim(seed) {
       const bw = 6.5 + rng() * 4.5;
       const bd = 6.0 + rng() * 4.0;
       const bh = 4.6 + rng() * 3.8;
+      // v3: never place a building in water. If the footprint touches water, slide it
+      // toward the town center, then search outward for a dry footprint.
+      function footprintWet(x, z) {
+        for (let sx = -1; sx <= 1; sx += 0.5) {
+          for (let sz = -1; sz <= 1; sz += 0.5) {
+            if (waterDepthKind(x + sx * bw * 0.5, z + sz * bd * 0.5) > 0) return true;
+          }
+        }
+        return false;
+      }
+      let px = bx, pz = bz;
+      if (footprintWet(px, pz)) {
+        for (let k = 0; k < 30 && footprintWet(px, pz); k++) {
+          px += (t.x - px) * 0.12;
+          pz += (t.z - pz) * 0.12;
+        }
+      }
+      if (footprintWet(px, pz)) {
+        let found = false;
+        for (let r = 4; r <= 48 && !found; r += 4) {
+          for (let k = 0; k < 16; k++) {
+            const ang = (k / 16) * TWO_PI;
+            const cx = t.x + cosRad(ang) * r;
+            const cz = t.z + sinRad(ang) * r;
+            if (!footprintWet(cx, cz)) { px = cx; pz = cz; found = true; break; }
+          }
+        }
+      }
       buildings.push({
-        x: bx, z: bz, y: terrainHeight(bx, bz),
+        x: px, z: pz, y: terrainHeight(px, pz),
         w: bw, d: bd, h: bh,
         colorIdx: (ti + b) % 5
       });
@@ -960,6 +1016,19 @@ export function createSim(seed) {
       for (let k = 0; k < 40 && waterDepthKind(x, z) > 0; k++) {
         x += (bestT.x - x) * 0.08;
         z += (bestT.z - z) * 0.08;
+      }
+    }
+    // Keep pickups outside building walls so AI does not walk into a wall trying to reach them.
+    for (let bi = 0; bi < buildings.length; bi++) {
+      const b = buildings[bi];
+      const hw = b.w * 0.5 + 1.3;
+      const hd = b.d * 0.5 + 1.3;
+      const dx = x - b.x, dz = z - b.z;
+      if (Math.abs(dx) < hw && Math.abs(dz) < hd) {
+        const ox = hw - Math.abs(dx);
+        const oz = hd - Math.abs(dz);
+        if (ox < oz) x = b.x + (dx < 0 ? -hw : hw);
+        else z = b.z + (dz < 0 ? -hd : hd);
       }
     }
     loot.push({
@@ -1108,10 +1177,30 @@ export function createSim(seed) {
         aiGoalX: towns[team].x,
         aiGoalZ: towns[team].z,
         aiStrafeDir: rng() < 0.5 ? -1 : 1,
-        aiStrafeTimer: 30 + Math.floor(rng() * 60),
-        aiThinkOffset: id % 6
+        aiStrafeTimer: CONFIG.AI_STRAFE_MIN_TICKS + Math.floor(rng() * CONFIG.AI_STRAFE_RAND_TICKS),
+        aiThinkOffset: id % 6,
+        landedTick: -1,
+        aiGoalTick: -9999,
+        aiGoalX2: towns[team].x,
+        aiGoalZ2: towns[team].z
       });
     }
+  }
+
+  // Per-squad cohesion in [SQUAD_COHESION_MIN, SQUAD_COHESION_MAX], seeded and varied.
+  // High cohesion: the squad shares one objective and stays grouped.
+  // Low cohesion: members roam and loot more independently.
+  const squads = [];
+  for (let team = 0; team < CONFIG.TEAMS; team++) {
+    const lo = CONFIG.SQUAD_COHESION_MIN, hi = CONFIG.SQUAD_COHESION_MAX;
+    squads.push({
+      team,
+      cohesion: lo + rng() * (hi - lo),
+      goalX: towns[team].x,
+      goalZ: towns[team].z,
+      goalTick: -9999,
+      goalKind: "home"
+    });
   }
 
   const projectiles = [];
@@ -1459,6 +1548,7 @@ export function createSim(seed) {
         c.y = gh;
         c.phase = "ground";
         c.onGround = true;
+        c.landedTick = tick;
         if (c.isPlayer) emit({ type: "toast", text: "Touchdown! Grab weapons & armor!" });
       }
       return;
@@ -1604,8 +1694,10 @@ export function createSim(seed) {
       mx /= len; mz /= len;
       const fwdX = -sinRad(c.yaw), fwdZ = -cosRad(c.yaw);
       const rgtX = cosRad(c.yaw), rgtZ = -sinRad(c.yaw);
-      c.vx = (fwdX * mz + rgtX * mx) * spd;
-      c.vz = (fwdZ * mz + rgtZ * mx) * spd;
+      // AI strafing is slowed so enemies can be tracked and hit. Forward/back stays full speed.
+      const lat = (!c.isPlayer && mx !== 0) ? mx * CONFIG.AI_STRAFE_SPEED_FACTOR : mx;
+      c.vx = (fwdX * mz + rgtX * lat) * spd;
+      c.vz = (fwdZ * mz + rgtZ * lat) * spd;
     } else {
       c.vx *= 0.72;
       c.vz *= 0.72;
@@ -1617,9 +1709,34 @@ export function createSim(seed) {
     }
     c.vy -= CONFIG.GRAVITY * dt;
 
-    const pos = resolveStaticCollisions(c.x + c.vx * dt, c.z + c.vz * dt, CONFIG.PLAYER_RADIUS);
-    c.x = pos[0];
-    c.z = pos[1];
+    const wantX = c.x + c.vx * dt, wantZ = c.z + c.vz * dt;
+    const pos = resolveStaticCollisions(wantX, wantZ, CONFIG.PLAYER_RADIUS);
+    // If an AI is pinned against a wall, slide sideways so it does not stand still at spawn.
+    if (!c.isPlayer && (c.vx !== 0 || c.vz !== 0)) {
+      const moved = Math.hypot(pos[0] - c.x, pos[1] - c.z);
+      const wanted = Math.hypot(c.vx * dt, c.vz * dt);
+      if (wanted > 0.01 && moved < wanted * 0.25) {
+        c.aiStuck = (c.aiStuck || 0) + 1;
+        if (c.aiStuck > 8) {
+          const side = c.aiStrafeDir < 0 ? -1 : 1;
+          const sx = pos[0] + (-c.vz) * side * dt * 1.4;
+          const sz = pos[1] + (c.vx) * side * dt * 1.4;
+          const alt = resolveStaticCollisions(sx, sz, CONFIG.PLAYER_RADIUS);
+          c.x = alt[0];
+          c.z = alt[1];
+        } else {
+          c.x = pos[0];
+          c.z = pos[1];
+        }
+      } else {
+        c.aiStuck = 0;
+        c.x = pos[0];
+        c.z = pos[1];
+      }
+    } else {
+      c.x = pos[0];
+      c.z = pos[1];
+    }
     c.y += c.vy * dt;
 
     let gh = terrainHeight(c.x, c.z);
@@ -1724,6 +1841,71 @@ export function createSim(seed) {
     return packInput(u.mask, radToYawQ(want), u.pitchQ);
   }
 
+  function pickSquadGoal(squad) {
+    // Prefer another squad's current center, otherwise another town or the zone center.
+    let best = null, bestD = 1e18;
+    for (let team = 0; team < CONFIG.TEAMS; team++) {
+      if (team === squad.team) continue;
+      let cx = 0, cz = 0, n = 0;
+      for (let i = 0; i < combatants.length; i++) {
+        const m = combatants[i];
+        if (!m.alive || m.team !== team || m.phase === "heli") continue;
+        cx += m.x; cz += m.z; n++;
+      }
+      if (!n) continue;
+      cx /= n; cz /= n;
+      const d = (cx - squad.goalX) * (cx - squad.goalX) + (cz - squad.goalZ) * (cz - squad.goalZ);
+      // deterministic choice: nearest other squad to this squad's home town, with a seeded bias
+      const home = towns[squad.team];
+      const dh = (cx - home.x) * (cx - home.x) + (cz - home.z) * (cz - home.z);
+      if (dh < bestD) { bestD = dh; best = [cx, cz, "squad"]; }
+    }
+    const roll = rng();
+    if (best && roll < 0.55) {
+      squad.goalX = best[0]; squad.goalZ = best[1]; squad.goalKind = "squad";
+      return;
+    }
+    if (roll < 0.82) {
+      let choice = 1 + Math.floor(rng() * (towns.length - 1));
+      let guard = 0;
+      while (towns[choice].team === squad.team && guard++ < 8) choice = 1 + Math.floor(rng() * (towns.length - 1));
+      if (towns[choice].team === squad.team) choice = 4;
+      squad.goalX = towns[choice].x;
+      squad.goalZ = towns[choice].z;
+      squad.goalKind = "town";
+      return;
+    }
+    squad.goalX = (rng() * 2 - 1) * zoneRadius * 0.35;
+    squad.goalZ = (rng() * 2 - 1) * zoneRadius * 0.35;
+    squad.goalKind = "zone";
+  }
+
+  function pickPersonalGoal(c) {
+    const roll = rng();
+    if (roll < 0.45) {
+      // another town, including crossroads
+      let choice = Math.floor(rng() * towns.length);
+      if (towns[choice].team === c.team) choice = 4;
+      c.aiGoalX2 = towns[choice].x + (rng() * 2 - 1) * 12;
+      c.aiGoalZ2 = towns[choice].z + (rng() * 2 - 1) * 12;
+    } else if (roll < 0.75) {
+      // roam toward a live enemy if one exists, else the zone
+      let best = null, bd = 1e18;
+      for (let i = 0; i < combatants.length; i++) {
+        const e = combatants[i];
+        if (!e.alive || e.team === c.team || e.phase === "heli") continue;
+        const dx = e.x - c.x, dz = e.z - c.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < bd) { bd = d2; best = e; }
+      }
+      if (best) { c.aiGoalX2 = best.x; c.aiGoalZ2 = best.z; }
+      else { c.aiGoalX2 = 0; c.aiGoalZ2 = 0; }
+    } else {
+      c.aiGoalX2 = (rng() * 2 - 1) * Math.max(30, zoneRadius * 0.6);
+      c.aiGoalZ2 = (rng() * 2 - 1) * Math.max(30, zoneRadius * 0.6);
+    }
+  }
+
   function computeAIIntent(c) {
     let mask = 0;
     let aimYaw = c.yaw;
@@ -1787,7 +1969,7 @@ export function createSim(seed) {
       const ct = combatants[playerCalloutTarget];
       if (ct && ct.alive && ct.phase === "ground") {
         const dx = ct.x - c.x, dz = ct.z - c.z;
-        if (dx * dx + dz * dz < CONFIG.AI_SIGHT_RANGE * CONFIG.AI_SIGHT_RANGE) target = ct;
+        if (dx * dx + dz * dz < CONFIG.AI_SIGHT_RANGE * CONFIG.AI_SIGHT_RANGE && canSeeCombatant(c, ct)) target = ct;
       }
     }
     if (!target) {
@@ -1796,7 +1978,7 @@ export function createSim(seed) {
         if (!e.alive || e.team === c.team || e.phase !== "ground") continue;
         const dx = e.x - c.x, dz = e.z - c.z;
         const d2 = dx * dx + dz * dz;
-        if (d2 < bestScore) { bestScore = d2; target = e; }
+        if (d2 < bestScore && canSeeCombatant(c, e)) { bestScore = d2; target = e; }
       }
     }
 
@@ -1808,7 +1990,7 @@ export function createSim(seed) {
         const horiz = Math.sqrt(dx * dx + dz * dz) + 0.001;
         aimYaw = atan2Det(-dx, -dz) + (rng() * 2 - 1) * CONFIG.AI_SPREAD;
         aimPitch = clamp(atan2Det(dy, horiz), -0.8, 0.8);
-        if (c.seatIdx !== 0) mask |= INPUT_BITS.FIRE;
+        if (c.seatIdx !== 0 && canSeeCombatant(c, target)) mask |= INPUT_BITS.FIRE;
       }
       if (c.seatIdx === 0 && !isAlly) {
         // Enemy driver heads toward zone center or target
@@ -1825,9 +2007,12 @@ export function createSim(seed) {
       return packInput(mask, radToYawQ(aimYaw), radToPitchQ(aimPitch));
     }
 
-    // Need loot? (unarmed or low armor)
+    // Need loot? (unarmed or low armor). After the brief home-town loot window, enemies stop
+    // circling local pickups and move out, unless they still have no gun.
     const hasGun = (c.slots[1] >= 0 && c.ammo[1] > 0) || (c.slots[2] >= 0 && c.ammo[2] > 0) || (c.slots[3] >= 0 && c.ammo[3] > 0);
-    if (!hasGun || (c.armor < 50 && !target)) {
+    const landedFor = c.landedTick >= 0 ? tick - c.landedTick : 0;
+    const stillLootingHome = landedFor < CONFIG.AI_LOOT_TICKS;
+    if ((!hasGun || (c.armor < 50 && !target)) && (stillLootingHome || !hasGun || isAlly)) {
       let bestLoot = null, bestLD2 = CONFIG.AI_LOOT_RANGE * CONFIG.AI_LOOT_RANGE;
       for (let i = 0; i < loot.length; i++) {
         const it = loot[i];
@@ -1856,9 +2041,11 @@ export function createSim(seed) {
       c.aiStrafeTimer--;
       if (c.aiStrafeTimer <= 0) {
         c.aiStrafeDir = -c.aiStrafeDir;
-        c.aiStrafeTimer = 35 + Math.floor(rng() * 50);
+        c.aiStrafeTimer = CONFIG.AI_STRAFE_MIN_TICKS + Math.floor(rng() * CONFIG.AI_STRAFE_RAND_TICKS);
       }
-      mask |= c.aiStrafeDir < 0 ? INPUT_BITS.LEFT : INPUT_BITS.RIGHT;
+      if (CONFIG.AI_STRAFE_SPEED_FACTOR > 0) {
+        mask |= c.aiStrafeDir < 0 ? INPUT_BITS.LEFT : INPUT_BITS.RIGHT;
+      }
 
       const w = getEquippedWeapon(c);
       if (w.melee) {
@@ -1872,7 +2059,7 @@ export function createSim(seed) {
       return packInput(mask, radToYawQ(aimYaw), radToPitchQ(aimPitch));
     }
 
-    // No enemy in sight: allies follow player; enemy squads push inward toward zone center
+    // No enemy in sight: allies follow player; enemy squads move out by cohesion.
     let gx = 0, gz = 0;
     if (isAlly && player.alive && player.phase === "ground") {
       const fAng = (c.id * 1.57) + 0.7;
@@ -1887,35 +2074,138 @@ export function createSim(seed) {
         mask |= INPUT_BITS.UP;
       }
     } else {
-      // Enemy squad advances toward center / shrinking zone
-      const dCenter = Math.sqrt(c.x * c.x + c.z * c.z);
-      if (dCenter > Math.max(18, zoneRadius * 0.55)) {
-        aimYaw = atan2Det(-c.x, -c.z);
+      const squad = squads[c.team];
+      const cohesion = squad.cohesion;
+      // Still in the brief loot window: stay near home and pick up gear, but keep moving.
+      if (stillLootingHome && !hasGun) {
+        gx = towns[c.team].x;
+        gz = towns[c.team].z;
+      } else if (cohesion >= 0.55) {
+        // Cohesive squad: share one objective and regroup if someone drifts away.
+        if (tick - squad.goalTick > CONFIG.AI_GOAL_TICKS || squad.goalKind === "home") {
+          squad.goalTick = tick;
+          pickSquadGoal(squad);
+        }
+        let cx = 0, cz = 0, n = 0;
+        for (let i = 0; i < combatants.length; i++) {
+          const m = combatants[i];
+          if (!m.alive || m.team !== c.team || m.phase !== "ground") continue;
+          cx += m.x; cz += m.z; n++;
+        }
+        if (n > 0) { cx /= n; cz /= n; }
+        const drift = Math.sqrt((c.x - cx) * (c.x - cx) + (c.z - cz) * (c.z - cz));
+        const leash = 10 + (1 - cohesion) * 28;
+        if (n > 1 && drift > leash) {
+          gx = cx; gz = cz;
+        } else {
+          const fAng = c.id * 1.7;
+          const spread = 4 + (1 - cohesion) * 10;
+          gx = squad.goalX + cosRad(fAng) * spread;
+          gz = squad.goalZ + sinRad(fAng) * spread;
+        }
+      } else {
+        // Loose squad: each member picks its own destination and roams.
+        if (tick - c.aiGoalTick > CONFIG.AI_GOAL_TICKS) {
+          c.aiGoalTick = tick;
+          pickPersonalGoal(c);
+        }
+        gx = c.aiGoalX2;
+        gz = c.aiGoalZ2;
+      }
+      const dx = gx - c.x, dz = gz - c.z;
+      if (dx * dx + dz * dz > 16) {
+        aimYaw = atan2Det(-dx, -dz);
         mask |= INPUT_BITS.UP;
       } else {
-        // Patrol around center looking for fights
-        const pAng = (tick * 0.004) + c.team * 1.57;
-        gx = cosRad(pAng) * 28;
-        gz = sinRad(pAng) * 28;
-        aimYaw = atan2Det(-(gx - c.x), -(gz - c.z));
+        // Arrived: immediately choose somewhere else so nobody stands still.
+        if (cohesion >= 0.55) squad.goalTick = -9999;
+        else c.aiGoalTick = -9999;
+        aimYaw = c.yaw + 0.6;
         mask |= INPUT_BITS.UP;
       }
     }
     return packInput(mask, radToYawQ(aimYaw), 64);
   }
 
+  // Terrain line of sight: sample the heightfield along the ray. True if nothing rises through it.
+  function terrainLineOfSight(x0, y0, z0, x1, y1, z1) {
+    const dx = x1 - x0, dy = y1 - y0, dz = z1 - z0;
+    const dist = Math.sqrt(dx * dx + dz * dz);
+    const steps = Math.max(2, Math.ceil(dist / CONFIG.LOS_STEP));
+    for (let i = 1; i < steps; i++) {
+      const f = i / steps;
+      const x = x0 + dx * f, y = y0 + dy * f, z = z0 + dz * f;
+      if (terrainHeight(x, z) > y + CONFIG.LOS_CLEARANCE) return false;
+    }
+    return true;
+  }
+
+  function canSeeCombatant(c, e) {
+    const y0 = c.y + CONFIG.EYE_HEIGHT;
+    const y1 = e.y + 1.15;
+    return terrainLineOfSight(c.x, y0, c.z, e.x, y1, e.z);
+  }
+
+  // Fraction along the segment where it first goes under the terrain, or -1 if it never does.
+  function terrainHitFraction(x0, y0, z0, x1, y1, z1) {
+    const dx = x1 - x0, dy = y1 - y0, dz = z1 - z0;
+    const dist = Math.sqrt(dx * dx + dz * dz);
+    const steps = Math.max(1, Math.ceil(dist / 1.0));
+    for (let i = 0; i <= steps; i++) {
+      const f = i / steps;
+      if (y0 + dy * f <= terrainHeight(x0 + dx * f, z0 + dz * f)) return f;
+    }
+    return -1;
+  }
+
+  function segmentHitsTerrain(x0, y0, z0, x1, y1, z1) {
+    const dx = x1 - x0, dy = y1 - y0, dz = z1 - z0;
+    const dist = Math.sqrt(dx * dx + dz * dz);
+    const steps = Math.max(1, Math.ceil(dist / 1.0));
+    for (let i = 0; i <= steps; i++) {
+      const f = i / steps;
+      if (y0 + dy * f <= terrainHeight(x0 + dx * f, z0 + dz * f)) return true;
+    }
+    return false;
+  }
+
+  // Closest approach of segment AB to a vertical capsule around a combatant.
+  function segmentHitsCombatant(x0, y0, z0, x1, y1, z1, tgt) {
+    const dx = x1 - x0, dy = y1 - y0, dz = z1 - z0;
+    const cx = tgt.x, cy = tgt.y + 1.05, cz = tgt.z;
+    const len2 = dx * dx + dy * dy + dz * dz;
+    let f = 0;
+    if (len2 > 1e-8) {
+      f = ((cx - x0) * dx + (cy - y0) * dy + (cz - z0) * dz) / len2;
+      if (f < 0) f = 0;
+      else if (f > 1) f = 1;
+    }
+    const px = x0 + dx * f, py = y0 + dy * f, pz = z0 + dz * f;
+    const hx = px - cx, hz = pz - cz;
+    if (hx * hx + hz * hz > CONFIG.HIT_RADIUS * CONFIG.HIT_RADIUS) return false;
+    if (Math.abs(py - cy) > CONFIG.HIT_HALF_HEIGHT) return false;
+    return true;
+  }
+
   function stepProjectiles() {
     const dt = 1 / TICK_RATE;
     for (let i = projectiles.length - 1; i >= 0; i--) {
       const p = projectiles[i];
+      const px0 = p.x, py0 = p.y, pz0 = p.z;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.z += p.vz * dt;
       p.life--;
 
       let hit = false;
-      // Terrain hit
-      if (p.y <= terrainHeight(p.x, p.z)) hit = true;
+      // Terrain hit, swept along this tick's path so fast bullets cannot pass through hills.
+      // Only the part of the path before the terrain impact can hit a combatant or vehicle,
+      // so a shot that passes through someone and then reaches the ground still counts.
+      const terrF = terrainHitFraction(px0, py0, pz0, p.x, p.y, p.z);
+      const hx1 = terrF >= 0 ? px0 + (p.x - px0) * terrF : p.x;
+      const hy1 = terrF >= 0 ? py0 + (p.y - py0) * terrF : p.y;
+      const hz1 = terrF >= 0 ? pz0 + (p.z - pz0) * terrF : p.z;
+      if (terrF >= 0) hit = true;
       // Building hit
       if (!hit) {
         for (let b = 0; b < buildings.length; b++) {
@@ -1925,14 +2215,12 @@ export function createSim(seed) {
           }
         }
       }
-      // Combatant hit
-      if (!hit) {
+      // Combatant hit. Still tested on the path up to a terrain impact.
+      if (!hit || terrF >= 0) {
         for (let ci = 0; ci < combatants.length; ci++) {
           const t = combatants[ci];
           if (!t.alive || t.team === p.team || t.phase !== "ground") continue;
-          const dx = p.x - t.x, dz = p.z - t.z;
-          const dy = p.y - (t.y + 1.05);
-          if (dx * dx + dz * dz < 1.05 * 1.05 && Math.abs(dy) < 1.25) {
+          if (segmentHitsCombatant(px0, py0, pz0, hx1, hy1, hz1, t)) {
             hit = true;
             if (p.splash <= 0) {
               damageCombatant(t, p.dmg, p.ownerId, p.weaponId, p.fromVehicle);
@@ -2741,17 +3029,17 @@ function animateSoldier(sm, c, dt, time) {
     u.legL.rotation.x = 0.25; u.legR.rotation.x = -0.15;
     u.legL.userData.shin.rotation.x = 0.5; u.legR.userData.shin.rotation.x = 0.5;
   } else if (seated) {
-    // sitting: thighs forward, knees bent
-    u.legL.rotation.x = -1.45; u.legR.rotation.x = -1.45;
-    u.legL.userData.shin.rotation.x = 1.35; u.legR.userData.shin.rotation.x = 1.35;
+    // sitting: thighs forward, knees bent. Positive rotation.x swings a limb toward local -Z (forward).
+    u.legL.rotation.x = 1.45; u.legR.rotation.x = 1.45;
+    u.legL.userData.shin.rotation.x = -1.35; u.legR.userData.shin.rotation.x = -1.35;
     if (c.seatIdx === 0) {
       // driver / rider: arms forward to wheel or bars
-      u.armL.rotation.x = -1.15; u.armR.rotation.x = -1.15;
-      u.armL.userData.fore.rotation.x = -0.35; u.armR.userData.fore.rotation.x = -0.35;
+      u.armL.rotation.x = 1.15; u.armR.rotation.x = 1.15;
+      u.armL.userData.fore.rotation.x = 0.35; u.armR.userData.fore.rotation.x = 0.35;
     } else if (c.seatIdx === 1) {
-      u.armL.rotation.x = -1.35; u.armR.rotation.x = -1.35;
+      u.armL.rotation.x = 1.35; u.armR.rotation.x = 1.35;
     } else {
-      u.armL.rotation.x = -1.0; u.armR.rotation.x = -1.0;
+      u.armL.rotation.x = 1.0; u.armR.rotation.x = 1.0;
       if (armed && u.held[wid]) { u.held[wid].visible = true; }
     }
   } else if (swim) {
@@ -3732,6 +4020,11 @@ function syncVisuals(dt) {
     const c = st.combatants[i], sm = soldierMeshes[i];
     if (i === 0) sm.visible = c.alive && inVehicle;
     else sm.visible = c.alive && c.phase !== "heli";
+    // Humvee: hide driver and passengers inside the cabin. Only the roof gunner is drawn.
+    if (sm.visible && c.vehId >= 0) {
+      const hv = findVeh(st, c.vehId);
+      if (hv && hv.type === "humvee" && c.seatIdx !== 1) sm.visible = false;
+    }
     if (!sm.visible) continue;
     sm.position.set(c.x, c.y, c.z);
     sm.rotation.y = c.yaw;
